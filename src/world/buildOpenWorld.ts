@@ -5,6 +5,7 @@ import {
   createArchitecturalFacadePbrSet,
   createAsphaltPbrSet,
   createDirtRoadPbrSet,
+  createIranianFacadePbrSet,
   createRunwayConcretePbrSet,
   createSidewalkPaverPbrSet,
   createTerrainDetailPbrSet,
@@ -13,8 +14,10 @@ import type { GraphicsQuality } from '../types/game';
 import {
   getRegionAt,
   getTerrainHeight,
+  isOnPavedRoad,
   WORLD_RAMPS,
   WORLD_ROADS,
+  WORLD_SPEED_BUMPS,
 } from './terrainMath';
 
 export interface WorldStationMarker {
@@ -112,13 +115,68 @@ export const WORLD_BUILDINGS: BuildingFootprint[] = [
   { id: 'air-h1', x: 160, z: 340, w: 48, d: 30, h: 18, color: 0x9aa6b2, style: 0, region: 'airport' },
   { id: 'air-h2', x: 235, z: 340, w: 48, d: 30, h: 18, color: 0x8d9aa8, style: 0, region: 'airport' },
   { id: 'air-tower', x: 315, z: 345, w: 12, d: 12, h: 42, color: 0xdde5ed, style: 0, region: 'airport' },
+
+  // Mafi Neighborhood of Urmia (محله مافی ارومیه: بلوار رسالت، دستغیب، پیروزی، ساحلی + کوچه‌های متراکم و واقعی مافی)
+  // West edge along Dastgheib Blvd
+  { id: 'mafi-tower-nw', x: 152, z: -214, w: 18, d: 18, h: 22, color: 0xd9c2a3, style: 1, region: 'mafi_urmia' },
+  { id: 'mafi-apt-nw2', x: 152, z: -178, w: 16, d: 20, h: 18, color: 0xe6dac8, style: 1, region: 'mafi_urmia' },
+  { id: 'mafi-shop-sw1', x: 152, z: -116, w: 16, d: 16, h: 14, color: 0xdac7b0, style: 1, region: 'mafi_urmia' },
+  { id: 'mafi-shop-sw2', x: 152, z: -92, w: 16, d: 14, h: 16, color: 0xe2d5c4, style: 0, region: 'mafi_urmia' },
+
+  // Alley Block A: West of کوی شهید کوه‌کمری (x=184.4..199.2), North of کوی مروت (z=-230..-195.5)
+  { id: 'mafi-res-nw-q1a', x: 191.8, z: -224.0, w: 14.8, d: 11.4, h: 14, color: 0xdecbb3, style: 1, region: 'mafi_urmia' },
+  { id: 'mafi-res-nw-q1b', x: 191.8, z: -211.8, w: 14.8, d: 11.4, h: 17, color: 0xe6d9c6, style: 0, region: 'mafi_urmia' },
+  { id: 'mafi-res-nw-q1c', x: 191.8, z: -200.5, w: 14.8, d: 9.8, h: 13, color: 0xd4ba9b, style: 1, region: 'mafi_urmia' },
+
+  // Alley Block B: West of کوی شهید کوه‌کمری, South of کوی مروت (z=-184.8..-149.6)
+  { id: 'mafi-res-nw-q2a', x: 191.8, z: -179.6, w: 14.8, d: 10.2, h: 16, color: 0xd7bfa2, style: 1, region: 'mafi_urmia' },
+  { id: 'mafi-res-nw-q2b', x: 191.8, z: -168.0, w: 14.8, d: 11.6, h: 13, color: 0xe4d6c4, style: 0, region: 'mafi_urmia' },
+  { id: 'mafi-shop-nw-q2c', x: 191.8, z: -155.4, w: 14.8, d: 11.6, h: 15, color: 0xd9c2a5, style: 1, region: 'mafi_urmia' },
+
+  // Alley Block C: Between کوی شهید کوه‌کمری & پیروزی (flanking gas-mafi & مسجد امام حسین)
+  { id: 'mafi-c-top', x: 219.0, z: -225.8, w: 16.2, d: 8.6, h: 16, color: 0xe1d3bf, style: 1, region: 'mafi_urmia' },
+  { id: 'mafi-c-north1', x: 219.0, z: -201.0, w: 16.2, d: 9.8, h: 14, color: 0xd6bfa2, style: 1, region: 'mafi_urmia' },
+  { id: 'mafi-c-morovvat-edge', x: 219.0, z: -182.1, w: 15.8, d: 5.2, h: 10, color: 0xe5d8c6, style: 0, region: 'mafi_urmia' },
+  { id: 'mafi-c-south1', x: 219.0, z: -156.0, w: 16.2, d: 11.2, h: 15, color: 0xd9c6ae, style: 1, region: 'mafi_urmia' },
+
+  // Alley Block D: Between پیروزی & کوی ۴ مافی (x=242.6..258.6)
+  { id: 'mafi-res-ne1a', x: 250.6, z: -224.2, w: 16.0, d: 11.2, h: 18, color: 0xd6b898, style: 1, region: 'mafi_urmia' },
+  { id: 'mafi-res-ne1b', x: 250.6, z: -212.0, w: 16.0, d: 11.2, h: 14, color: 0xe5dac8, style: 0, region: 'mafi_urmia' },
+  { id: 'mafi-res-ne1c', x: 250.6, z: -200.4, w: 16.0, d: 9.8, h: 16, color: 0xd8c1a5, style: 1, region: 'mafi_urmia' },
+  { id: 'mafi-res-ne1d', x: 250.6, z: -179.6, w: 16.0, d: 10.2, h: 15, color: 0xe3d6c4, style: 1, region: 'mafi_urmia' },
+  { id: 'mafi-res-ne1e', x: 250.6, z: -168.0, w: 16.0, d: 11.4, h: 18, color: 0xd5bc9e, style: 0, region: 'mafi_urmia' },
+  { id: 'mafi-res-ne1f', x: 250.6, z: -155.4, w: 16.0, d: 11.4, h: 14, color: 0xe2d3bf, style: 1, region: 'mafi_urmia' },
+
+  // Alley Block E: Between کوی ۴ مافی & خیابان ساحلی شهرچای (x=269.4..281.8)
+  { id: 'mafi-res-ne2a', x: 275.6, z: -224.2, w: 12.4, d: 11.2, h: 16, color: 0xd4b692, style: 1, region: 'mafi_urmia' },
+  { id: 'mafi-res-ne2b', x: 275.6, z: -212.0, w: 12.4, d: 11.2, h: 14, color: 0xe6dac9, style: 0, region: 'mafi_urmia' },
+  { id: 'mafi-res-ne2c', x: 275.6, z: -200.4, w: 12.4, d: 9.8, h: 17, color: 0xdac4a8, style: 1, region: 'mafi_urmia' },
+  { id: 'mafi-res-ne2d', x: 275.6, z: -179.6, w: 12.4, d: 10.2, h: 15, color: 0xe5d8c7, style: 1, region: 'mafi_urmia' },
+  { id: 'mafi-res-ne2e', x: 275.6, z: -168.0, w: 12.4, d: 11.4, h: 13, color: 0xd7bfa2, style: 0, region: 'mafi_urmia' },
+  { id: 'mafi-res-ne2f', x: 275.6, z: -155.4, w: 12.4, d: 11.4, h: 16, color: 0xe2d5c4, style: 1, region: 'mafi_urmia' },
+
+  // Alley Block F: South of خیابان مافی — lining کوی ۲ مافی & کوی نهم پیروزی
+  { id: 'mafi-shop-c1a', x: 191.8, z: -125.6, w: 14.8, d: 9.6, h: 14, color: 0xdecbb5, style: 1, region: 'mafi_urmia' },
+  { id: 'mafi-shop-c1b', x: 191.8, z: -116.8, w: 14.8, d: 6.8, h: 12, color: 0xe5d9c8, style: 0, region: 'mafi_urmia' },
+  { id: 'mafi-shop-c2a', x: 218.8, z: -124.2, w: 16.2, d: 9.2, h: 16, color: 0xe4d9c9, style: 0, region: 'mafi_urmia' },
+  { id: 'mafi-shop-c2b', x: 218.8, z: -116.2, w: 16.2, d: 5.8, h: 13, color: 0xd8c3aa, style: 1, region: 'mafi_urmia' },
+  { id: 'mafi-res-sw1a', x: 191.8, z: -97.6, w: 14.8, d: 10.2, h: 15, color: 0xd9c7b2, style: 1, region: 'mafi_urmia' },
+  { id: 'mafi-res-sw1b', x: 191.8, z: -86.2, w: 14.8, d: 10.6, h: 13, color: 0xe3d6c4, style: 0, region: 'mafi_urmia' },
+  { id: 'mafi-res-se1a', x: 218.8, z: -97.6, w: 16.2, d: 10.2, h: 15, color: 0xd8c3ab, style: 1, region: 'mafi_urmia' },
+  { id: 'mafi-res-se1b', x: 218.8, z: -86.2, w: 16.2, d: 10.6, h: 17, color: 0xe4d8c6, style: 0, region: 'mafi_urmia' },
+
+  // South of Farhang Blvd
+  { id: 'mafi-s1', x: 204, z: -44, w: 24, d: 18, h: 16, color: 0xd6c6b2, style: 1, region: 'mafi_urmia' },
+  { id: 'mafi-s2', x: 262, z: -44, w: 22, d: 18, h: 15, color: 0xd9cebe, style: 0, region: 'mafi_urmia' },
 ];
 
 export const WORLD_STATIONS: WorldStationMarker[] = [
   { id: 'gas-commercial', kind: 'gas', name: 'پمپ بنزین تجاری', x: -32, z: -30, radius: 9.0 },
+  { id: 'gas-mafi', kind: 'gas', name: 'جایگاه سوخت بلوار رسالت (مافی)', x: 219, z: -214, radius: 9.5 },
   { id: 'gas-highway', kind: 'gas', name: 'جایگاه سوخت بزرگراه', x: -120, z: 196, radius: 9.5 },
   { id: 'gas-desert', kind: 'gas', name: 'جایگاه سوخت جاده کویر', x: 346, z: 120, radius: 9.5 },
   { id: 'garage-home', kind: 'garage', name: 'گاراژ حیاط (خانه)', x: 0, z: 0, radius: 7.5 },
+  { id: 'garage-mafi', kind: 'garage', name: 'تعمیرگاه تخصصی مافی ارومیه', x: 152, z: -45, radius: 9.0 },
   { id: 'garage-industrial', kind: 'garage', name: 'تعمیرگاه تخصصی صنعتی', x: -245, z: 145, radius: 9.5 },
   { id: 'garage-circuit', kind: 'garage', name: 'گاراژ پیت‌لین پیست', x: 372, z: -210, radius: 9.5 },
 ];
@@ -169,6 +227,10 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
     const reg = getRegionAt(x, z).id;
     if (x < -540) {
       cTmp.setHex(0xd6c394); // Coastal beach sand
+    } else if (x > 298.5 && x < 309.5 && z > -270 && z < 195 && y < -0.15) {
+      cTmp.setHex(0x4b5c5b); // Shahar Chay wet cobblestone riverbed
+    } else if (x >= 244 && x <= 280 && z >= -128 && z <= -84) {
+      cTmp.setHex(0x3f6e3a); // Boosetan Niayesh lush grass
     } else if (reg === 'desert') {
       cTmp.setHex(0xc9a36b); // Desert sand dunes
     } else if (reg === 'mountain') {
@@ -179,6 +241,8 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
       cTmp.setHex(0x4c6e3b); // Lush green grass
     } else if (reg === 'industrial' || reg === 'port' || reg === 'airport') {
       cTmp.setHex(0x4a4f54); // Industrial/concrete ground
+    } else if (reg === 'mafi_urmia') {
+      cTmp.setHex(0x5a564f); // Warm Iranian stone/paver earth tone
     } else {
       cTmp.setHex(0x485046); // Urban turf base
     }
@@ -339,7 +403,7 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
   const dummy = new THREE.Object3D();
 
   for (const r of WORLD_ROADS) {
-    if (r.kind === 'dirt_road') continue;
+    if (r.kind === 'dirt_road' || r.kind === 'alley') continue;
     const step = r.kind === 'runway' ? 14 : 9.5;
     for (let t = r.min + 8; t <= r.max - 8; t += step) {
       const wx = r.axis === 'x' ? t : r.coord;
@@ -408,20 +472,22 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
     createArchitecturalFacadePbrSet(anisotropy, 5, 10, 27, true),
     createArchitecturalFacadePbrSet(anisotropy, 5, 8, 43, false),
     createArchitecturalFacadePbrSet(anisotropy, 4, 7, 71, false),
+    createIranianFacadePbrSet(anisotropy, 105, true), // Iranian warm brick + shop shutters (Mafi Urmia)
+    createIranianFacadePbrSet(anisotropy, 211, false), // Iranian travertine stone + shop shutters (Mafi Urmia)
   ];
-  const facadeTints = [0xd6e1ec, 0xc4d4e0, 0xe8dfd2, 0xd8cab8];
+  const facadeTints = [0xd6e1ec, 0xc4d4e0, 0xe8dfd2, 0xd8cab8, 0xf2e8dc, 0xf0e9de];
   const windowMaterials: THREE.MeshStandardMaterial[] = facadeSets.map((tex, idx) =>
     new THREE.MeshStandardMaterial({
       color: facadeTints[idx],
       map: tex.map,
       normalMap: tex.normalMap,
-      normalScale: new THREE.Vector2(0.7, 0.7),
+      normalScale: new THREE.Vector2(0.75, 0.75),
       roughnessMap: tex.roughnessMap,
       emissive: new THREE.Color(0xffe0a8),
       emissiveMap: tex.emissiveMap,
       emissiveIntensity: 0.08,
-      roughness: idx < 2 ? 0.68 : 0.88,
-      metalness: idx < 2 ? 0.34 : 0.08,
+      roughness: idx < 2 ? 0.68 : 0.86,
+      metalness: idx < 2 ? 0.32 : 0.06,
     })
   );
   const roofMat = new THREE.MeshStandardMaterial({ color: 0x383e46, roughness: 0.85 });
@@ -441,12 +507,20 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
     const chunk = getChunkGroup(b.x, b.z);
     const groundY = getTerrainHeight(b.x, b.z);
 
-    const sw = new THREE.Mesh(new THREE.BoxGeometry(b.w + 4.8, 0.14, b.d + 4.8), sidewalkMat);
+    const swPad = b.region === 'mafi_urmia' ? 1.8 : 4.4;
+    const sw = new THREE.Mesh(new THREE.BoxGeometry(b.w + swPad, 0.14, b.d + swPad), sidewalkMat);
     sw.position.set(b.x, groundY + 0.01, b.z);
     sw.receiveShadow = true;
     chunk.add(sw);
 
-    const matIdx = b.style === 0 ? bi % 2 : 2 + (bi % 2);
+    const matIdx =
+      b.region === 'mafi_urmia'
+        ? b.style === 0
+          ? 5
+          : 4 + (bi % 2)
+        : b.style === 0
+          ? bi % 2
+          : 2 + (bi % 2);
     const facadeMat = windowMaterials[matIdx];
 
     // Physical per-face UV scaling so window floor heights stay natural across 12m villas & 96m skyscrapers
@@ -600,6 +674,582 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
   colliders.push({ id: 'park-fountain', minX: 27.7, maxX: 34.3, minZ: -36.3, maxZ: -29.7 });
 
   // =========================================================================
+  // 6B. MAFI URMIA LANDMARKS: SHAHAR CHAY RIVER, BRIDGES, MOSQUE, PARK, SIGNS
+  // =========================================================================
+  const makePersianSignMaterial = (
+    bgHex: string,
+    borderHex: string,
+    textHex: string,
+    title: string,
+    subtitle?: string
+  ): THREE.MeshStandardMaterial => {
+    const cvs = document.createElement('canvas');
+    cvs.width = 512;
+    cvs.height = subtitle ? 160 : 128;
+    const c = cvs.getContext('2d')!;
+    c.fillStyle = bgHex;
+    c.fillRect(0, 0, cvs.width, cvs.height);
+    c.strokeStyle = borderHex;
+    c.lineWidth = 8;
+    c.strokeRect(6, 6, cvs.width - 12, cvs.height - 12);
+    c.fillStyle = textHex;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.font = 'bold 42px Tahoma, Arial, sans-serif';
+    c.fillText(title, cvs.width / 2, subtitle ? cvs.height * 0.38 : cvs.height * 0.5);
+    if (subtitle) {
+      c.font = 'bold 26px Tahoma, Arial, sans-serif';
+      c.fillStyle = '#e2f1ff';
+      c.fillText(subtitle, cvs.width / 2, cvs.height * 0.74);
+    }
+    const tex = new THREE.CanvasTexture(cvs);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = Math.min(8, anisotropy);
+    return new THREE.MeshStandardMaterial({
+      map: tex,
+      roughness: 0.38,
+      metalness: 0.08,
+      emissive: new THREE.Color(bgHex),
+      emissiveMap: tex,
+      emissiveIntensity: 0.18,
+    });
+  };
+
+  // Shahar Chay River Channel Water, Stone Embankments & 4 Road Bridges
+  const shaharChayGroup = getChunkGroup(304, -140);
+  const riverWaterMat = new THREE.MeshPhysicalMaterial({
+    color: 0x167892,
+    normalMap: oceanRippleNormal,
+    normalScale: new THREE.Vector2(0.24, 0.24),
+    roughness: 0.12,
+    metalness: 0.18,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.08,
+    envMapIntensity: 1.35,
+  });
+  const riverRibbon = new THREE.Mesh(new THREE.PlaneGeometry(9.6, 456), riverWaterMat);
+  riverRibbon.rotation.x = -Math.PI / 2;
+  riverRibbon.position.set(304, -0.32, -37);
+  riverRibbon.receiveShadow = true;
+  shaharChayGroup.add(riverRibbon);
+
+  const embankmentMat = new THREE.MeshStandardMaterial({
+    color: 0x7b756b,
+    map: sidewalkPbr.map,
+    normalMap: sidewalkPbr.normalMap,
+    roughness: 0.9,
+  });
+  const bankWest = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.4, 460), embankmentMat);
+  bankWest.position.set(298.8, -0.55, -37);
+  const bankEast = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.4, 460), embankmentMat);
+  bankEast.position.set(309.2, -0.55, -37);
+  shaharChayGroup.add(bankWest, bankEast);
+
+  // 4 Shahar Chay Concrete & Steel Bridges (z = -240, -140, -72, -16)
+  const bridgeRailMat = new THREE.MeshStandardMaterial({ color: 0x14b8a6, metalness: 0.45, roughness: 0.4 });
+  const bridgeSpecs: [number, number][] = [
+    [-240, 16.4],
+    [-140, 16.4],
+    [-72, 14.4],
+    [-16, 14.4],
+  ];
+  for (const [bz, bw] of bridgeSpecs) {
+    const bChunk = getChunkGroup(304, bz);
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.35, bw), embankmentMat);
+    deck.position.set(304, -0.14, bz);
+    deck.receiveShadow = true;
+    bChunk.add(deck);
+    for (const side of [-1, 1]) {
+      const rz = bz + side * (bw * 0.5 + 0.15);
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.85, 0.28), bridgeRailMat);
+      rail.position.set(304, 0.45, rz);
+      bChunk.add(rail);
+      colliders.push({
+        id: `shahar-bridge-rail-${bz}-${side}`,
+        minX: 297.9,
+        maxX: 310.1,
+        minZ: rz - 0.25,
+        maxZ: rz + 0.25,
+      });
+    }
+  }
+
+  // Meydan Saheli Mafi Roundabout (میدان ساحلی مافی at 290, -140)
+  const saheliChunk = getChunkGroup(290, -140);
+  const roundaboutCurb = new THREE.Mesh(new THREE.CylinderGeometry(4.3, 4.5, 0.32, 28), sidewalkMat);
+  roundaboutCurb.position.set(290, 0.16, -140);
+  roundaboutCurb.receiveShadow = true;
+  const roundaboutLawn = new THREE.Mesh(
+    new THREE.CylinderGeometry(3.85, 3.85, 0.36, 24),
+    new THREE.MeshStandardMaterial({ color: 0x3b783c, roughness: 0.9 })
+  );
+  roundaboutLawn.position.set(290, 0.19, -140);
+  const roundaboutPool = new THREE.Mesh(
+    new THREE.CylinderGeometry(2.5, 2.5, 0.42, 22),
+    new THREE.MeshPhysicalMaterial({ color: 0x1ea8c7, roughness: 0.1, clearcoat: 1.0 })
+  );
+  roundaboutPool.position.set(290, 0.24, -140);
+  const monumentBase = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.65, 1.05, 3.6, 8),
+    new THREE.MeshStandardMaterial({ color: 0xe5dfd4, roughness: 0.45, metalness: 0.15 })
+  );
+  monumentBase.position.set(290, 2.0, -140);
+  monumentBase.castShadow = !isSoftwareGl;
+  const monumentSpire = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.85, 0),
+    new THREE.MeshStandardMaterial({
+      color: 0x14b8a6,
+      emissive: 0x0d9488,
+      emissiveIntensity: 0.45,
+      metalness: 0.65,
+      roughness: 0.25,
+    })
+  );
+  monumentSpire.position.set(290, 4.4, -140);
+  saheliChunk.add(roundaboutCurb, roundaboutLawn, roundaboutPool, monumentBase, monumentSpire);
+  colliders.push({ id: 'mafi-saheli-roundabout', minX: 286.0, maxX: 294.0, minZ: -144.0, maxZ: -136.0 });
+
+  // Chahar-Rah Mafi Overhead Green Highway Gantry & Signal Sign (175, -240)
+  const lampPoleMat = new THREE.MeshStandardMaterial({ color: 0x31363d, metalness: 0.65, roughness: 0.4 });
+  const chaharRahChunk = getChunkGroup(175, -240);
+  const gantryPoleL = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 6.2, 8), lampPoleMat);
+  gantryPoleL.position.set(175, 3.1, -249.2);
+  const gantryPoleR = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 6.2, 8), lampPoleMat);
+  gantryPoleR.position.set(175, 3.1, -230.8);
+  const gantryBeam = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.32, 18.8), lampPoleMat);
+  gantryBeam.position.set(175, 6.1, -240);
+  const mafiGantryMat = makePersianSignMaterial(
+    '#0b5d3b',
+    '#ffffff',
+    '#ffffff',
+    'چهارراه مافی  |  بلوار رسالت',
+    'خیابان دستغیب  ⬇  |  میدان ساحلی مافی  ➔'
+  );
+  const gantryBoard = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.1, 8.6), [
+    lampPoleMat,
+    mafiGantryMat,
+    lampPoleMat,
+    lampPoleMat,
+    lampPoleMat,
+    mafiGantryMat,
+  ]);
+  gantryBoard.position.set(175, 5.8, -240);
+  chaharRahChunk.add(gantryPoleL, gantryPoleR, gantryBeam, gantryBoard);
+  colliders.push(
+    { id: 'mafi-gantry-l', minX: 174.6, maxX: 175.4, minZ: -249.6, maxZ: -248.8 },
+    { id: 'mafi-gantry-r', minX: 174.6, maxX: 175.4, minZ: -231.2, maxZ: -230.4 }
+  );
+
+  // Mafi Street Shop, Civic & Named Alley Signage (تابلوهای واقعی خیابان‌ها و کوچه‌های محله مافی)
+  const signConfigs: { x: number; z: number; yaw: number; bg: string; title: string; sub?: string; w?: number }[] = [
+    { x: 192, z: -130.2, yaw: Math.PI, bg: '#1e3a8a', title: 'مجتمع تجاری مافی', sub: 'کافه و خدمات خودرو ارومیه' },
+    { x: 219, z: -130.2, yaw: Math.PI, bg: '#7c2d12', title: 'نانوایی سنگک مافی', sub: 'سوپرمارکت نیایش و شیرینی‌سرا' },
+    { x: 262, z: -130.2, yaw: Math.PI, bg: '#065f46', title: 'بوستان نیایش (محله مافی)', sub: 'فضای سبز و پیاده‌رو محله' },
+    { x: 279, z: -130.2, yaw: -Math.PI / 2, bg: '#0f4c81', title: 'میدان ساحلی مافی', sub: 'پل رودخانه شهرچای ارومیه' },
+    // Named Mafi Alley Corner Signs
+    { x: 183.5, z: -185.2, yaw: -Math.PI / 2, bg: '#1d4ed8', title: 'کوی مروت', sub: 'منطقه ۴ ارومیه - محله مافی', w: 2.7 },
+    { x: 200.2, z: -149.0, yaw: Math.PI, bg: '#1d4ed8', title: 'کوی شهید کوه‌کمری', sub: 'خیابان مافی', w: 2.8 },
+    { x: 259.4, z: -149.0, yaw: Math.PI, bg: '#1d4ed8', title: 'کوی ۴ مافی', sub: 'خیابان پیروزی - مافی', w: 2.6 },
+    { x: 228.0, z: -103.5, yaw: Math.PI / 2, bg: '#1d4ed8', title: 'کوی نهم پیروزی', sub: 'محله مافی ارومیه', w: 2.7 },
+    { x: 200.2, z: -130.8, yaw: 0, bg: '#1d4ed8', title: 'کوی ۲ مافی', sub: 'خیابان فرهنگ', w: 2.6 },
+  ];
+  for (let si = 0; si < signConfigs.length; si++) {
+    const sc = signConfigs[si];
+    const sch = getChunkGroup(sc.x, sc.z);
+    const sMat = makePersianSignMaterial(sc.bg, '#e2e8f0', '#ffffff', sc.title, sc.sub);
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 3.0, 7), lampPoleMat);
+    post.position.set(sc.x, 1.5, sc.z);
+    const board = new THREE.Mesh(new THREE.BoxGeometry(sc.w ?? 3.6, 1.05, 0.11), [
+      lampPoleMat, lampPoleMat, lampPoleMat, lampPoleMat, sMat, sMat,
+    ]);
+    board.position.set(sc.x, 3.05, sc.z);
+    board.rotation.y = sc.yaw;
+    sch.add(post, board);
+    colliders.push({ id: `mafi-sign-${si}`, minX: sc.x - 0.3, maxX: sc.x + 0.3, minZ: sc.z - 0.3, maxZ: sc.z + 0.3 });
+  }
+
+  // Authentic Mafi Residential Alley Architecture: Gutters (جوی آب), Courtyard Walls, Iron Gates, Steel Bridges, Corner Shops & Parked Cars
+  const alleyCurbMat = new THREE.MeshStandardMaterial({ color: 0xbcb6aa, roughness: 0.88 });
+  const alleyGutterMat = new THREE.MeshStandardMaterial({ color: 0x4b5158, roughness: 0.92 });
+  const steelBridgeMat = new THREE.MeshStandardMaterial({ color: 0x3b444e, roughness: 0.45, metalness: 0.65 });
+  const yardWallMat = new THREE.MeshStandardMaterial({ color: 0xdacbb8, roughness: 0.86 });
+  const yardBrickTrimMat = new THREE.MeshStandardMaterial({ color: 0xa66a46, roughness: 0.82 });
+  const yardGateMat = new THREE.MeshStandardMaterial({ color: 0x20262e, roughness: 0.48, metalness: 0.6 });
+  const shutterMat = new THREE.MeshStandardMaterial({ color: 0x9aa2ab, roughness: 0.55, metalness: 0.42 });
+  const plaqueMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.4, emissive: 0x1e40af, emissiveIntensity: 0.15 });
+  const speedBumpYellowMat = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.55 });
+  const speedBumpBlackMat = new THREE.MeshStandardMaterial({ color: 0x1e2228, roughness: 0.65 });
+
+  // Continuous Sidewalk Curbs + Concrete Drainage Gutters (جوی آب بتنی) along all 5 Mafi alleys
+  const alleyChannelSegments: { axis: 'x' | 'z'; coord: number; halfW: number; min: number; max: number }[] = [
+    // کوی مروت (split cleanly by street/alley intersections)
+    { axis: 'x', coord: -190, halfW: 4.0, min: 183.5, max: 200.2 },
+    { axis: 'x', coord: -190, halfW: 4.0, min: 209.8, max: 228.2 },
+    { axis: 'x', coord: -190, halfW: 4.0, min: 241.8, max: 259.4 },
+    { axis: 'x', coord: -190, halfW: 4.0, min: 268.6, max: 282.8 },
+    // کوی نهم پیروزی
+    { axis: 'x', coord: -108, halfW: 3.75, min: 183.5, max: 200.4 },
+    { axis: 'x', coord: -108, halfW: 3.75, min: 209.6, max: 228.2 },
+    // کوی شهید کوه‌کمری
+    { axis: 'z', coord: 205, halfW: 4.0, min: -231.0, max: -194.8 },
+    { axis: 'z', coord: 205, halfW: 4.0, min: -185.2, max: -149.0 },
+    // کوی ۴ مافی
+    { axis: 'z', coord: 264, halfW: 3.75, min: -231.0, max: -194.8 },
+    { axis: 'z', coord: 264, halfW: 3.75, min: -185.2, max: -149.0 },
+    // کوی ۲ مافی
+    { axis: 'z', coord: 205, halfW: 3.75, min: -131.0, max: -112.4 },
+    { axis: 'z', coord: 205, halfW: 3.75, min: -103.6, max: -80.0 },
+  ];
+
+  const gutterPieces: THREE.Matrix4[] = [];
+  const curbPieces: THREE.Matrix4[] = [];
+  const bridgePieces: THREE.Matrix4[] = [];
+
+  for (const seg of alleyChannelSegments) {
+    const len = seg.max - seg.min;
+    const mid = (seg.min + seg.max) * 0.5;
+    for (const side of [-1, 1]) {
+      const rotY = seg.axis === 'x' ? 0 : Math.PI / 2;
+      // Gutter trough right inside alley curb edge
+      const gutterOffset = seg.halfW - 0.24;
+      dummy.position.set(
+        seg.axis === 'x' ? mid : seg.coord + side * gutterOffset,
+        0.048,
+        seg.axis === 'x' ? seg.coord + side * gutterOffset : mid
+      );
+      dummy.rotation.set(0, rotY, 0);
+      dummy.scale.set(len, 1, 1);
+      dummy.updateMatrix();
+      gutterPieces.push(dummy.matrix.clone());
+
+      // Raised concrete alley curb + pedestrian strip outside road width
+      const curbOffset = seg.halfW + 0.55;
+      dummy.position.set(
+        seg.axis === 'x' ? mid : seg.coord + side * curbOffset,
+        0.10,
+        seg.axis === 'x' ? seg.coord + side * curbOffset : mid
+      );
+      dummy.rotation.set(0, rotY, 0);
+      dummy.scale.set(len, 1, 1);
+      dummy.updateMatrix();
+      curbPieces.push(dummy.matrix.clone());
+
+      // Steel parking bridge (پل آهنی پارکینگ) centered on the segment driveway gate
+      dummy.position.set(
+        seg.axis === 'x' ? mid : seg.coord + side * (seg.halfW - 0.16),
+        0.075,
+        seg.axis === 'x' ? seg.coord + side * (seg.halfW - 0.16) : mid
+      );
+      dummy.rotation.set(0, rotY, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      bridgePieces.push(dummy.matrix.clone());
+    }
+  }
+
+  const mafiAlleyChunk = getChunkGroup(215, -170);
+  const gutterInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.045, 0.44), alleyGutterMat, gutterPieces.length);
+  gutterPieces.forEach((m, i) => gutterInst.setMatrixAt(i, m));
+  gutterInst.instanceMatrix.needsUpdate = true;
+  gutterInst.computeBoundingSphere();
+
+  const curbInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.2, 1.05), alleyCurbMat, curbPieces.length);
+  curbPieces.forEach((m, i) => curbInst.setMatrixAt(i, m));
+  curbInst.instanceMatrix.needsUpdate = true;
+  curbInst.receiveShadow = true;
+  curbInst.computeBoundingSphere();
+
+  const bridgeInst = new THREE.InstancedMesh(new THREE.BoxGeometry(3.4, 0.075, 0.72), steelBridgeMat, bridgePieces.length);
+  bridgePieces.forEach((m, i) => bridgeInst.setMatrixAt(i, m));
+  bridgeInst.instanceMatrix.needsUpdate = true;
+  bridgeInst.computeBoundingSphere();
+
+  mafiAlleyChunk.add(gutterInst, curbInst, bridgeInst);
+
+  // Residential Courtyard Garden Walls, Brick Coping, Dark Iron Parking Gates & Blue House Plaques
+  const yardWallSpecs: { x: number; z: number; len: number; yaw: number }[] = [
+    // کوی مروت walls (both N & S curbs)
+    { x: 191.8, z: -194.8, len: 14.4, yaw: 0 },
+    { x: 191.8, z: -185.2, len: 14.4, yaw: 0 },
+    { x: 219.0, z: -194.8, len: 15.2, yaw: 0 },
+    { x: 219.0, z: -185.2, len: 15.2, yaw: 0 },
+    { x: 250.6, z: -194.8, len: 15.4, yaw: 0 },
+    { x: 250.6, z: -185.2, len: 15.4, yaw: 0 },
+    { x: 275.6, z: -194.8, len: 12.2, yaw: 0 },
+    { x: 275.6, z: -185.2, len: 12.2, yaw: 0 },
+    // کوی نهم پیروزی walls
+    { x: 191.8, z: -112.4, len: 14.4, yaw: 0 },
+    { x: 191.8, z: -103.6, len: 14.4, yaw: 0 },
+    { x: 218.8, z: -112.4, len: 15.6, yaw: 0 },
+    { x: 218.8, z: -103.6, len: 15.6, yaw: 0 },
+    // کوی شهید کوه‌کمری walls (W & E sides)
+    { x: 200.2, z: -212.0, len: 28.0, yaw: Math.PI / 2 },
+    { x: 200.2, z: -168.0, len: 28.0, yaw: Math.PI / 2 },
+    { x: 209.8, z: -166.5, len: 22.0, yaw: Math.PI / 2 },
+    // کوی ۴ مافی walls (W & E sides)
+    { x: 259.4, z: -212.0, len: 28.0, yaw: Math.PI / 2 },
+    { x: 268.6, z: -212.0, len: 28.0, yaw: Math.PI / 2 },
+    { x: 259.4, z: -168.0, len: 28.0, yaw: Math.PI / 2 },
+    { x: 268.6, z: -168.0, len: 28.0, yaw: Math.PI / 2 },
+    // کوی ۲ مافی walls (W & E sides)
+    { x: 200.4, z: -93.0, len: 18.0, yaw: Math.PI / 2 },
+    { x: 209.6, z: -93.0, len: 18.0, yaw: Math.PI / 2 },
+  ];
+  for (let yi = 0; yi < yardWallSpecs.length; yi++) {
+    const yw = yardWallSpecs[yi];
+    const ych = getChunkGroup(yw.x, yw.z);
+    const wallGrp = new THREE.Group();
+    wallGrp.position.set(yw.x, 0, yw.z);
+    wallGrp.rotation.y = yw.yaw;
+
+    const wMesh = new THREE.Mesh(new THREE.BoxGeometry(yw.len, 2.25, 0.36), yardWallMat);
+    wMesh.position.y = 1.12;
+    wMesh.castShadow = !isSoftwareGl;
+    wMesh.receiveShadow = true;
+    const coping = new THREE.Mesh(new THREE.BoxGeometry(yw.len + 0.14, 0.18, 0.50), yardBrickTrimMat);
+    coping.position.y = 2.3;
+    const gate = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.15, 0.44), yardGateMat);
+    gate.position.y = 1.07;
+    const plaque = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.28, 0.48), plaqueMat);
+    plaque.position.set(2.1, 1.85, 0);
+    wallGrp.add(wMesh, coping, gate, plaque);
+    ych.add(wallGrp);
+
+    const halfX = Math.abs(Math.cos(yw.yaw)) * yw.len * 0.5 + 0.28;
+    const halfZ = Math.abs(Math.sin(yw.yaw)) * yw.len * 0.5 + 0.28;
+    colliders.push({
+      id: `mafi-yard-wall-${yi}`,
+      minX: yw.x - halfX,
+      maxX: yw.x + halfX,
+      minZ: yw.z - halfZ,
+      maxZ: yw.z + halfZ,
+    });
+  }
+
+  // Corner Neighborhood Shopfronts at Mafi Alley Entrances (مغازه‌های سر کوچه با کرکره و سایبان)
+  const cornerShops: { x: number; z: number; yaw: number; awningColor: number; title: string }[] = [
+    { x: 184.0, z: -161.5, yaw: -Math.PI / 2, awningColor: 0x0f766e, title: 'سوپرمارکت کوه کمری' },
+    { x: 218.8, z: -129.2, yaw: Math.PI, awningColor: 0xb45309, title: 'نانوایی و شیرینی مافی' },
+    { x: 250.6, z: -195.0, yaw: 0, awningColor: 0x1d4ed8, title: 'الکتریکی و لوازم مافی' },
+    { x: 191.8, z: -112.9, yaw: 0, awningColor: 0x991b1b, title: 'قصابی و پروتئینی مافی' },
+  ];
+  for (const cs of cornerShops) {
+    const ch = getChunkGroup(cs.x, cs.z);
+    const shopGrp = new THREE.Group();
+    shopGrp.position.set(cs.x, 0, cs.z);
+    shopGrp.rotation.y = cs.yaw;
+
+    const shutter = new THREE.Mesh(new THREE.BoxGeometry(4.2, 2.7, 0.16), shutterMat);
+    shutter.position.set(0, 1.35, 0);
+    const awning = new THREE.Mesh(
+      new THREE.BoxGeometry(4.6, 0.18, 1.25),
+      new THREE.MeshStandardMaterial({ color: cs.awningColor, roughness: 0.65 })
+    );
+    awning.position.set(0, 2.85, 0.52);
+    awning.rotation.x = 0.22;
+    const fasciaMat = makePersianSignMaterial('#111827', '#f59e0b', '#ffffff', cs.title);
+    const fascia = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.72, 0.18), fasciaMat);
+    fascia.position.set(0, 3.42, 0.14);
+    shopGrp.add(shutter, awning, fascia);
+    ch.add(shopGrp);
+  }
+
+  // Alley Utility Poles (تیر برق بتنی داخل کوچه‌ها) & Curb-Parked Neighborhood Cars
+  const alleyPoleSpots: [number, number][] = [
+    [188, -194.3], [216, -185.7], [248, -194.3], [274, -185.7],
+    [200.7, -218], [209.3, -166], [260.0, -216], [268.0, -166],
+    [188, -112.0], [216, -104.0], [200.9, -92],
+  ];
+  const alleyPoleInst = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(0.11, 0.15, 6.2, 7),
+    alleyCurbMat,
+    alleyPoleSpots.length
+  );
+  alleyPoleSpots.forEach(([px, pz], i) => {
+    dummy.position.set(px, 3.1, pz);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    alleyPoleInst.setMatrixAt(i, dummy.matrix);
+    colliders.push({ id: `mafi-pole-${i}`, minX: px - 0.24, maxX: px + 0.24, minZ: pz - 0.24, maxZ: pz + 0.24 });
+  });
+  alleyPoleInst.instanceMatrix.needsUpdate = true;
+  alleyPoleInst.computeBoundingSphere();
+  mafiAlleyChunk.add(alleyPoleInst);
+
+  // Curb-Parked Neighborhood Sedans tucked cleanly along Mafi alley edges (clear drivable center > 5.4m)
+  const parkedAlleyCarGeoList: THREE.BufferGeometry[] = [];
+  const lowerHull = new THREE.BoxGeometry(1.72, 0.62, 4.15);
+  lowerHull.translate(0, 0.56, 0);
+  const cabinTop = new THREE.BoxGeometry(1.48, 0.52, 2.05);
+  cabinTop.translate(0, 1.12, -0.1);
+  parkedAlleyCarGeoList.push(lowerHull, cabinTop);
+  const mergedParkedCarGeo = mergeGeometries(parkedAlleyCarGeoList, false);
+  lowerHull.dispose();
+  cabinTop.dispose();
+
+  const parkedCarSpots: { x: number; z: number; yaw: number; color: number }[] = [
+    { x: 193.5, z: -187.25, yaw: Math.PI / 2, color: 0xf1f5f9 }, // کوی مروت (South curb)
+    { x: 253.0, z: -192.75, yaw: -Math.PI / 2, color: 0xcbd5e1 }, // کوی مروت (North curb)
+    { x: 202.25, z: -171.0, yaw: 0, color: 0xd6d3d1 }, // کوی شهید کوه‌کمری (West curb)
+    { x: 266.6, z: -206.0, yaw: Math.PI, color: 0xe2e8f0 }, // کوی ۴ مافی (East curb)
+    { x: 215.5, z: -105.4, yaw: Math.PI / 2, color: 0xf8fafc }, // کوی نهم پیروزی
+  ];
+  const parkedBodyInst = new THREE.InstancedMesh(
+    mergedParkedCarGeo,
+    new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.34, metalness: 0.35, clearcoat: 0.75 }),
+    parkedCarSpots.length
+  );
+  const wheelGeoSmall = new THREE.CylinderGeometry(0.32, 0.32, 0.22, 12);
+  wheelGeoSmall.rotateZ(Math.PI / 2);
+  const parkedWheelInst = new THREE.InstancedMesh(
+    wheelGeoSmall,
+    new THREE.MeshStandardMaterial({ color: 0x16191e, roughness: 0.85 }),
+    parkedCarSpots.length * 4
+  );
+  const pColTmp = new THREE.Color();
+  parkedCarSpots.forEach((pc, idx) => {
+    dummy.position.set(pc.x, 0, pc.z);
+    dummy.rotation.set(0, pc.yaw, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    parkedBodyInst.setMatrixAt(idx, dummy.matrix);
+    pColTmp.setHex(pc.color);
+    parkedBodyInst.setColorAt(idx, pColTmp);
+
+    const sin = Math.sin(pc.yaw);
+    const cos = Math.cos(pc.yaw);
+    const offsets: [number, number][] = [
+      [-0.78, 1.25], [0.78, 1.25], [-0.78, -1.25], [0.78, -1.25],
+    ];
+    offsets.forEach(([ox, oz], wi) => {
+      dummy.position.set(pc.x + ox * cos + oz * sin, 0.32, pc.z - ox * sin + oz * cos);
+      dummy.rotation.set(0, pc.yaw, 0);
+      dummy.updateMatrix();
+      parkedWheelInst.setMatrixAt(idx * 4 + wi, dummy.matrix);
+    });
+
+    const isX = Math.abs(Math.sin(pc.yaw)) > 0.7;
+    const hw = isX ? 2.05 : 0.88;
+    const hd = isX ? 0.88 : 2.05;
+    colliders.push({
+      id: `mafi-parked-car-${idx}`,
+      minX: pc.x - hw,
+      maxX: pc.x + hw,
+      minZ: pc.z - hd,
+      maxZ: pc.z + hd,
+      maxY: 1.5,
+    });
+  });
+  parkedBodyInst.instanceMatrix.needsUpdate = true;
+  if (parkedBodyInst.instanceColor) parkedBodyInst.instanceColor.needsUpdate = true;
+  parkedWheelInst.instanceMatrix.needsUpdate = true;
+  parkedBodyInst.computeBoundingSphere();
+  parkedWheelInst.computeBoundingSphere();
+  parkedBodyInst.castShadow = !isSoftwareGl;
+  mafiAlleyChunk.add(parkedBodyInst, parkedWheelInst);
+
+  // Physical & visual yellow-black neighborhood speed bumps (سرعت‌گیر کوچه)
+  for (const sb of WORLD_SPEED_BUMPS) {
+    const sbChunk = getChunkGroup(sb.x, sb.z);
+    const sbGroup = new THREE.Group();
+    sbGroup.position.set(sb.x, sb.height * 0.5, sb.z);
+    sbGroup.rotation.y = sb.yaw;
+    const segCount = 7;
+    const segW = sb.w / segCount;
+    for (let k = 0; k < segCount; k++) {
+      const seg = new THREE.Mesh(
+        new THREE.BoxGeometry(segW - 0.04, sb.height, sb.halfLen * 1.75),
+        k % 2 === 0 ? speedBumpYellowMat : speedBumpBlackMat
+      );
+      seg.position.x = -sb.w * 0.5 + (k + 0.5) * segW;
+      sbGroup.add(seg);
+    }
+    sbChunk.add(sbGroup);
+  }
+
+  // Masjid Imam Hossein (AS) Mafi (مسجد امام حسین (ع) محله مافی at 219.5, -171 — clean sub-block between کوی شهید کوه‌کمری & پیروزی)
+  const mosqueChunk = getChunkGroup(219.5, -171);
+  const mosqueStoneMat = new THREE.MeshStandardMaterial({ color: 0xe6dac5, roughness: 0.78 });
+  const mosqueBrickMat = new THREE.MeshStandardMaterial({ color: 0xc9a578, roughness: 0.82 });
+  const turquoiseDomeMat = new THREE.MeshPhysicalMaterial({
+    color: 0x0f8ea3,
+    roughness: 0.24,
+    metalness: 0.14,
+    clearcoat: 0.75,
+    clearcoatRoughness: 0.16,
+  });
+  const goldTrimMat = new THREE.MeshStandardMaterial({ color: 0xeab308, metalness: 0.75, roughness: 0.28 });
+
+  const mBase = new THREE.Mesh(new THREE.BoxGeometry(16, 0.32, 15), sidewalkMat);
+  mBase.position.set(219.5, 0.16, -171);
+  const mHall = new THREE.Mesh(new THREE.BoxGeometry(13, 7.2, 12), mosqueBrickMat);
+  mHall.position.set(219.5, 3.7, -172);
+  mHall.castShadow = !isSoftwareGl;
+  mHall.receiveShadow = true;
+  const mPortalArch = new THREE.Mesh(new THREE.BoxGeometry(4.4, 5.4, 0.7), turquoiseDomeMat);
+  mPortalArch.position.set(219.5, 2.8, -165.8);
+  const mDrum = new THREE.Mesh(new THREE.CylinderGeometry(3.3, 3.5, 2.0, 20), mosqueStoneMat);
+  mDrum.position.set(219.5, 8.2, -172);
+  const mDome = new THREE.Mesh(new THREE.SphereGeometry(3.4, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.62), turquoiseDomeMat);
+  mDome.position.set(219.5, 9.0, -172);
+  const mFinial = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.16, 1.8, 8), goldTrimMat);
+  mFinial.position.set(219.5, 13.1, -172);
+  mosqueChunk.add(mBase, mHall, mPortalArch, mDrum, mDome, mFinial);
+  for (const mx of [-4.6, 4.6]) {
+    const minaret = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.64, 12.8, 12), mosqueBrickMat);
+    minaret.position.set(219.5 + mx, 6.5, -165.4);
+    minaret.castShadow = !isSoftwareGl;
+    const balcony = new THREE.Mesh(new THREE.CylinderGeometry(0.84, 0.7, 0.58, 12), turquoiseDomeMat);
+    balcony.position.set(219.5 + mx, 10.8, -165.4);
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.58, 1.9, 12), turquoiseDomeMat);
+    cap.position.set(219.5 + mx, 13.7, -165.4);
+    mosqueChunk.add(minaret, balcony, cap);
+  }
+  colliders.push({ id: 'mafi-mosque', minX: 211.5, maxX: 227.5, minZ: -178.5, maxZ: -163.5, maxY: 14 });
+  wallCollidersForCamera.push(mHall);
+
+  // Boosetan Niayesh Park, Gazebos & Wooden Benches (بوستان نیایش at 262, -106)
+  const niayeshChunk = getChunkGroup(262, -106);
+  const niayeshPath1 = new THREE.Mesh(new THREE.BoxGeometry(34, 0.08, 2.6), sidewalkMat);
+  niayeshPath1.position.set(262, 0.04, -106);
+  const niayeshPath2 = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.08, 40), sidewalkMat);
+  niayeshPath2.position.set(262, 0.04, -106);
+  const pergolaRoof = new THREE.Mesh(new THREE.ConeGeometry(3.6, 1.4, 6), turquoiseDomeMat);
+  pergolaRoof.position.set(262, 3.7, -106);
+  niayeshChunk.add(niayeshPath1, niayeshPath2, pergolaRoof);
+  for (let pi = 0; pi < 4; pi++) {
+    const ang = (pi * Math.PI) / 2 + Math.PI / 4;
+    const px = 262 + Math.cos(ang) * 2.2;
+    const pz = -106 + Math.sin(ang) * 2.2;
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 3.1, 8), mosqueBrickMat);
+    post.position.set(px, 1.55, pz);
+    niayeshChunk.add(post);
+  }
+  const benchWoodMat = new THREE.MeshStandardMaterial({ color: 0x7c4b2a, roughness: 0.78 });
+  for (const [bx, bz, byaw] of [
+    [255, -103.5, 0],
+    [269, -108.5, Math.PI],
+    [259.5, -96, Math.PI / 2],
+    [264.5, -116, -Math.PI / 2],
+  ] as [number, number, number][]) {
+    const bench = new THREE.Group();
+    bench.position.set(bx, 0.08, bz);
+    bench.rotation.y = byaw;
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.1, 0.56), benchWoodMat);
+    seat.position.y = 0.45;
+    const back = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.46, 0.08), benchWoodMat);
+    back.position.set(0, 0.72, -0.24);
+    const legL = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.45, 0.52), lampPoleMat);
+    legL.position.set(-0.85, 0.225, 0);
+    const legR = legL.clone();
+    legR.position.x = 0.85;
+    bench.add(seat, back, legL, legR);
+    niayeshChunk.add(bench);
+  }
+  colliders.push({ id: 'niayesh-pergola', minX: 260.0, maxX: 264.0, minZ: -108.0, maxZ: -104.0 });
+
+  // =========================================================================
   // 7. INSTANCED STREETLIGHTS, PINE/URBAN TREES & DESERT ROCKS
   // =========================================================================
   const lampBulbMaterial = new THREE.MeshStandardMaterial({
@@ -608,7 +1258,6 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
     emissiveIntensity: 0.15,
     roughness: 0.2,
   });
-  const lampPoleMat = new THREE.MeshStandardMaterial({ color: 0x31363d, metalness: 0.65, roughness: 0.4 });
   const lampSpots: { x: number; z: number; rotY: number }[] = [];
 
   for (let x = -280; x <= 280; x += 36) {
@@ -636,6 +1285,15 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
     dummy.position.set(lp.x + Math.sin(lp.rotY) * 0.6, gy + 6.3, lp.z + Math.cos(lp.rotY) * 0.6);
     dummy.updateMatrix();
     bulbInst.setMatrixAt(i, dummy.matrix);
+
+    colliders.push({
+      id: `lamp-${i}`,
+      minX: lp.x - 0.18,
+      maxX: lp.x + 0.18,
+      minZ: lp.z - 0.18,
+      maxZ: lp.z + 0.18,
+      maxY: gy + 6.5,
+    });
   });
   poleInst.instanceMatrix.needsUpdate = true;
   bulbInst.instanceMatrix.needsUpdate = true;
@@ -643,119 +1301,270 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
   bulbInst.computeBoundingSphere();
   root.add(poleInst, bulbInst);
 
-  // Instanced Forest & Urban Trees (180 trees distributed across Forest, Hills, Park & Countryside)
-  const treeCoords: [number, number, number][] = [
-    [21, -26, 1.0], [41, -26, 1.0], [21, -40, 1.1], [41, -40, 0.95],
-    [-12, -24, 1.0], [12, -24, 1.0], [-48, -24, 1.05], [48, -24, 1.05],
-  ];
-  let tSeed = 918273;
-  const tRand = () => {
-    tSeed = (tSeed * 1664525 + 1013904223) >>> 0;
-    return (tSeed & 0xffff) / 0xffff;
-  };
-  // Northern Forest Grove
-  for (let i = 0; i < 85; i++) {
-    const tx = -490 + tRand() * 440;
-    const tz = -620 + tRand() * 230;
-    if (Math.abs(tx + 150) < 12 || Math.abs(tz + 580) < 12) continue;
-    treeCoords.push([tx, tz, 0.9 + tRand() * 0.7]);
-  }
-  // Countryside & Luxury Hills Trees
-  for (let i = 0; i < 55; i++) {
-    const tx = tRand() > 0.5 ? 175 + tRand() * 130 : -410 + tRand() * 230;
-    const tz = -330 + tRand() * 480;
-    if (Math.abs(tz + 16) < 14 || Math.abs(tz + 72) < 14 || Math.abs(tz - 220) < 16) continue;
-    treeCoords.push([tx, tz, 0.85 + tRand() * 0.55]);
-  }
+  // Realistic Forest, Mountain Conifer & Urban Broadleaf Trees (with solid trunk colliders)
+  const treeCoords = generateWorldTreePlacements();
+  const broadleafCoords = treeCoords.filter((t) => t.kind === 'broadleaf');
+  const pineCoords = treeCoords.filter((t) => t.kind === 'pine');
 
-  // Multi-lobe Organic Tree Canopy + Bark Relief (Single InstancedMesh!)
-  const lobeMain = new THREE.DodecahedronGeometry(1.48, 1);
-  lobeMain.scale(1.12, 1.05, 1.02);
-  const lobeLeft = new THREE.DodecahedronGeometry(1.08, 1);
-  lobeLeft.translate(-0.88, -0.35, 0.36);
-  const lobeRight = new THREE.DodecahedronGeometry(1.12, 1);
-  lobeRight.translate(0.84, -0.22, -0.45);
-  const lobeTop = new THREE.DodecahedronGeometry(0.95, 1);
-  lobeTop.translate(0.08, 0.85, 0.14);
-  const mergedCrownGeo = mergeGeometries([lobeMain, lobeLeft, lobeRight, lobeTop], false);
-  lobeMain.dispose();
-  lobeLeft.dispose();
-  lobeRight.dispose();
-  lobeTop.dispose();
-
-  const trunkInst = new THREE.InstancedMesh(
-    new THREE.CylinderGeometry(0.18, 0.32, 2.9, 7),
-    new THREE.MeshStandardMaterial({
-      color: 0x5c4332,
-      normalMap: dirtPbr.normalMap,
-      normalScale: new THREE.Vector2(0.55, 0.55),
-      roughness: 0.92,
-    }),
-    treeCoords.length
-  );
-  const crownInst = new THREE.InstancedMesh(
-    mergedCrownGeo,
-    new THREE.MeshStandardMaterial({
-      color: 0x42753b,
-      normalMap: terrainDetail.normalMap,
-      normalScale: new THREE.Vector2(0.45, 0.45),
-      roughness: 0.84,
-      metalness: 0.02,
-    }),
-    treeCoords.length
-  );
-  const cVar = new THREE.Color();
-  treeCoords.forEach(([tx, tz, sc], i) => {
-    const gy = getTerrainHeight(tx, tz);
-    dummy.position.set(tx, gy + 1.45 * sc, tz);
-    dummy.rotation.set(0, i * 0.7, 0);
-    dummy.scale.setScalar(sc);
-    dummy.updateMatrix();
-    trunkInst.setMatrixAt(i, dummy.matrix);
-
-    dummy.position.set(tx, gy + 3.55 * sc, tz);
-    dummy.rotation.set(0, i * 1.15, 0);
-    dummy.scale.set(sc, sc * 1.18, sc);
-    dummy.updateMatrix();
-    crownInst.setMatrixAt(i, dummy.matrix);
-
-    cVar.setHSL(0.3 + (tRand() - 0.5) * 0.05, 0.42, 0.28 + tRand() * 0.14);
-    crownInst.setColorAt(i, cVar);
+  const barkMat = new THREE.MeshStandardMaterial({
+    color: 0x543e2d,
+    normalMap: dirtPbr.normalMap,
+    normalScale: new THREE.Vector2(0.7, 0.7),
+    roughness: 0.94,
   });
-  trunkInst.instanceMatrix.needsUpdate = true;
-  crownInst.instanceMatrix.needsUpdate = true;
-  if (crownInst.instanceColor) crownInst.instanceColor.needsUpdate = true;
-  trunkInst.computeBoundingSphere();
-  crownInst.computeBoundingSphere();
-  crownInst.castShadow = !isSoftwareGl;
-  root.add(trunkInst, crownInst);
 
-  // Desert Sandstone Rocks & Mountain Boulders (InstancedMesh)
-  const rockInst = new THREE.InstancedMesh(
-    new THREE.DodecahedronGeometry(2.6, 0),
-    new THREE.MeshStandardMaterial({
-      color: 0x9c7b56,
-      normalMap: dirtPbr.normalMap,
-      normalScale: new THREE.Vector2(0.65, 0.65),
-      roughness: 0.92,
-    }),
-    48
-  );
+  // Procedural leafy foliage texture so tree crowns show organic leaf clusters instead of smooth plastic blobs
+  const foliageCanvas = document.createElement('canvas');
+  foliageCanvas.width = 256;
+  foliageCanvas.height = 256;
+  const fCtx = foliageCanvas.getContext('2d')!;
+  fCtx.fillStyle = '#33592c';
+  fCtx.fillRect(0, 0, 256, 256);
+  let fSeed = 77123;
+  const fRand = () => {
+    fSeed = (fSeed * 1664525 + 1013904223) >>> 0;
+    return (fSeed & 0xffff) / 0xffff;
+  };
+  for (let i = 0; i < 420; i++) {
+    const lx = fRand() * 256;
+    const ly = fRand() * 256;
+    const rx = 5 + fRand() * 8;
+    const ry = 3 + fRand() * 5;
+    const shade = 38 + Math.floor(fRand() * 55);
+    fCtx.fillStyle = `rgb(${Math.floor(shade * 0.62)}, ${Math.floor(shade * 1.15)}, ${Math.floor(shade * 0.45)})`;
+    fCtx.save();
+    fCtx.translate(lx, ly);
+    fCtx.rotate(fRand() * Math.PI * 2);
+    fCtx.beginPath();
+    fCtx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    fCtx.fill();
+    fCtx.restore();
+  }
+  const foliageTex = new THREE.CanvasTexture(foliageCanvas);
+  foliageTex.colorSpace = THREE.SRGBColorSpace;
+  foliageTex.wrapS = THREE.RepeatWrapping;
+  foliageTex.wrapT = THREE.RepeatWrapping;
+  foliageTex.repeat.set(2, 2);
+
+  // 1) Broadleaf Deciduous Trees (Flared Root + Curved Trunk + 4 Forked Branches + 11 Layered Leaf Clusters)
+  if (broadleafCoords.length > 0) {
+    const trunkParts: THREE.BufferGeometry[] = [];
+    const rootFlare = new THREE.CylinderGeometry(0.24, 0.45, 0.72, 8);
+    rootFlare.translate(0, 0.36, 0);
+    trunkParts.push(rootFlare);
+
+    const mainCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0.35, 0),
+      new THREE.Vector3(0.05, 1.25, 0.04),
+      new THREE.Vector3(-0.04, 2.25, -0.03),
+      new THREE.Vector3(0.0, 2.95, 0.02),
+    ]);
+    trunkParts.push(new THREE.TubeGeometry(mainCurve, 10, 0.21, 8, false));
+
+    const branchOffsets: [number, number, number, number, number][] = [
+      [1.08, 3.62, 0.78, 0.11, 2.3],
+      [-1.02, 3.55, -0.72, 0.1, 2.2],
+      [-0.78, 3.72, 0.98, 0.1, 2.4],
+      [0.88, 3.48, -0.96, 0.1, 2.15],
+    ];
+    for (const [bx, by, bz, br, startY] of branchOffsets) {
+      const bc = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, startY, 0),
+        new THREE.Vector3(bx * 0.52, (startY + by) * 0.52, bz * 0.52),
+        new THREE.Vector3(bx, by, bz),
+      ]);
+      trunkParts.push(new THREE.TubeGeometry(bc, 6, br, 6, false));
+    }
+    const mergedTrunkGeo = mergeGeometries(trunkParts, false);
+    trunkParts.forEach((g) => g.dispose());
+
+    const crownParts: THREE.BufferGeometry[] = [];
+    const crownLobes: [number, number, number, number, number, number][] = [
+      [0.0, 4.35, 0.0, 1.38, 0.92, 1.32],
+      [1.1, 3.75, 0.8, 1.08, 0.78, 1.05],
+      [-1.05, 3.68, -0.75, 1.06, 0.76, 1.02],
+      [-0.82, 3.85, 0.98, 1.02, 0.74, 0.98],
+      [0.92, 3.62, -0.95, 1.0, 0.75, 0.96],
+      [0.52, 4.65, -0.35, 0.92, 0.68, 0.88],
+      [-0.48, 4.68, 0.38, 0.88, 0.66, 0.86],
+      [0.12, 5.02, 0.05, 0.82, 0.62, 0.82],
+      [-1.35, 3.35, 0.25, 0.74, 0.58, 0.74],
+      [1.32, 3.32, -0.18, 0.72, 0.56, 0.72],
+    ];
+    for (const [lx, ly, lz, sx, sy, sz] of crownLobes) {
+      const lobe = new THREE.IcosahedronGeometry(1.0, 1);
+      lobe.scale(sx, sy, sz);
+      lobe.translate(lx, ly, lz);
+      crownParts.push(lobe);
+    }
+    const mergedCrownGeo = mergeGeometries(crownParts, false);
+    crownParts.forEach((g) => g.dispose());
+
+    const trunkInst = new THREE.InstancedMesh(mergedTrunkGeo, barkMat, broadleafCoords.length);
+    const crownInst = new THREE.InstancedMesh(
+      mergedCrownGeo,
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: foliageTex,
+        normalMap: terrainDetail.normalMap,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughness: 0.88,
+        metalness: 0.02,
+      }),
+      broadleafCoords.length
+    );
+
+    const cVar = new THREE.Color();
+    broadleafCoords.forEach((tr, i) => {
+      dummy.position.set(tr.x, tr.y, tr.z);
+      dummy.rotation.set(0, tr.rotY, 0);
+      dummy.scale.setScalar(tr.scale);
+      dummy.updateMatrix();
+      trunkInst.setMatrixAt(i, dummy.matrix);
+      crownInst.setMatrixAt(i, dummy.matrix);
+
+      cVar.setHSL(0.27 + ((i * 17) % 10) * 0.005, 0.36 + ((i * 7) % 5) * 0.03, 0.58 + ((i * 13) % 7) * 0.04);
+      crownInst.setColorAt(i, cVar);
+
+      colliders.push({
+        id: `tree-b-${i}`,
+        minX: tr.x - 0.36 * tr.scale,
+        maxX: tr.x + 0.36 * tr.scale,
+        minZ: tr.z - 0.36 * tr.scale,
+        maxZ: tr.z + 0.36 * tr.scale,
+        maxY: tr.y + 4.8 * tr.scale,
+      });
+    });
+    trunkInst.instanceMatrix.needsUpdate = true;
+    crownInst.instanceMatrix.needsUpdate = true;
+    if (crownInst.instanceColor) crownInst.instanceColor.needsUpdate = true;
+    trunkInst.computeBoundingSphere();
+    crownInst.computeBoundingSphere();
+    trunkInst.castShadow = !isSoftwareGl;
+    crownInst.castShadow = !isSoftwareGl;
+    crownInst.receiveShadow = true;
+    root.add(trunkInst, crownInst);
+  }
+
+  // 2) Mountain & Forest Tiered Pine Conifers
+  if (pineCoords.length > 0) {
+    const pTrunkParts: THREE.BufferGeometry[] = [];
+    const pRoot = new THREE.CylinderGeometry(0.2, 0.38, 0.7, 7);
+    pRoot.translate(0, 0.35, 0);
+    const pStem = new THREE.CylinderGeometry(0.09, 0.24, 5.1, 7);
+    pStem.translate(0, 2.55, 0);
+    pTrunkParts.push(pRoot, pStem);
+    const pineTrunkGeo = mergeGeometries(pTrunkParts, false);
+    pTrunkParts.forEach((g) => g.dispose());
+
+    const tierParts: THREE.BufferGeometry[] = [];
+    const tierDefs: [number, number, number, number][] = [
+      [1.75, 2.35, 2.05, 0],
+      [1.45, 3.45, 1.85, 0.45],
+      [1.12, 4.45, 1.65, 0.9],
+      [0.75, 5.35, 1.45, 1.35],
+    ];
+    for (const [rad, ty, th, rot] of tierDefs) {
+      const cone = new THREE.ConeGeometry(rad, th, 9);
+      cone.rotateY(rot);
+      cone.translate(0, ty, 0);
+      tierParts.push(cone);
+    }
+    const pineCrownGeo = mergeGeometries(tierParts, false);
+    tierParts.forEach((g) => g.dispose());
+
+    const pTrunkInst = new THREE.InstancedMesh(pineTrunkGeo, barkMat, pineCoords.length);
+    const pCrownInst = new THREE.InstancedMesh(
+      pineCrownGeo,
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: foliageTex,
+        normalMap: terrainDetail.normalMap,
+        normalScale: new THREE.Vector2(0.5, 0.5),
+        roughness: 0.9,
+      }),
+      pineCoords.length
+    );
+
+    const pVar = new THREE.Color();
+    pineCoords.forEach((tr, i) => {
+      dummy.position.set(tr.x, tr.y, tr.z);
+      dummy.rotation.set(0, tr.rotY, 0);
+      dummy.scale.setScalar(tr.scale);
+      dummy.updateMatrix();
+      pTrunkInst.setMatrixAt(i, dummy.matrix);
+      pCrownInst.setMatrixAt(i, dummy.matrix);
+
+      pVar.setHSL(0.35 + ((i * 11) % 7) * 0.006, 0.38, 0.36 + ((i * 19) % 6) * 0.035);
+      pCrownInst.setColorAt(i, pVar);
+
+      colliders.push({
+        id: `tree-p-${i}`,
+        minX: tr.x - 0.34 * tr.scale,
+        maxX: tr.x + 0.34 * tr.scale,
+        minZ: tr.z - 0.34 * tr.scale,
+        maxZ: tr.z + 0.34 * tr.scale,
+        maxY: tr.y + 5.6 * tr.scale,
+      });
+    });
+    pTrunkInst.instanceMatrix.needsUpdate = true;
+    pCrownInst.instanceMatrix.needsUpdate = true;
+    if (pCrownInst.instanceColor) pCrownInst.instanceColor.needsUpdate = true;
+    pTrunkInst.computeBoundingSphere();
+    pCrownInst.computeBoundingSphere();
+    pTrunkInst.castShadow = !isSoftwareGl;
+    pCrownInst.castShadow = !isSoftwareGl;
+    root.add(pTrunkInst, pCrownInst);
+  }
+
+  // Desert Sandstone Rocks & Mountain Boulders (InstancedMesh + Colliders)
+  const rockCoords: { x: number; y: number; z: number; s: number; rx: number; ry: number }[] = [];
+  let rSeed = 44519;
+  const rRand = () => {
+    rSeed = (rSeed * 1664525 + 1013904223) >>> 0;
+    return (rSeed & 0xffff) / 0xffff;
+  };
   for (let i = 0; i < 48; i++) {
     const isDesert = i < 28;
-    const rx = isDesert ? 355 + tRand() * 250 : 20 + tRand() * 340;
-    const rz = isDesert ? -40 + tRand() * 340 : -620 + tRand() * 240;
+    const rx = isDesert ? 355 + rRand() * 250 : 20 + rRand() * 340;
+    const rz = isDesert ? -40 + rRand() * 340 : -620 + rRand() * 240;
+    if (isOnPavedRoad(rx, rz)) continue;
     const gy = getTerrainHeight(rx, rz);
-    const s = 0.7 + tRand() * 1.6;
-    dummy.position.set(rx, gy + s * 0.8, rz);
-    dummy.rotation.set(tRand() * 3, tRand() * 3, 0);
-    dummy.scale.set(s * 1.2, s * 0.85, s);
-    dummy.updateMatrix();
-    rockInst.setMatrixAt(i, dummy.matrix);
+    const s = 0.7 + rRand() * 1.6;
+    rockCoords.push({ x: rx, y: gy, z: rz, s, rx: rRand() * 3, ry: rRand() * 3 });
   }
-  rockInst.instanceMatrix.needsUpdate = true;
-  rockInst.computeBoundingSphere();
-  root.add(rockInst);
+
+  if (rockCoords.length > 0) {
+    const rockInst = new THREE.InstancedMesh(
+      new THREE.DodecahedronGeometry(2.6, 0),
+      new THREE.MeshStandardMaterial({
+        color: 0x9c7b56,
+        normalMap: dirtPbr.normalMap,
+        normalScale: new THREE.Vector2(0.65, 0.65),
+        roughness: 0.92,
+      }),
+      rockCoords.length
+    );
+    rockCoords.forEach((rk, i) => {
+      dummy.position.set(rk.x, rk.y + rk.s * 0.8, rk.z);
+      dummy.rotation.set(rk.rx, rk.ry, 0);
+      dummy.scale.set(rk.s * 1.2, rk.s * 0.85, rk.s);
+      dummy.updateMatrix();
+      rockInst.setMatrixAt(i, dummy.matrix);
+
+      colliders.push({
+        id: `rock-${i}`,
+        minX: rk.x - rk.s * 1.45,
+        maxX: rk.x + rk.s * 1.45,
+        minZ: rk.z - rk.s * 1.45,
+        maxZ: rk.z + rk.s * 1.45,
+        maxY: rk.y + rk.s * 2.2,
+      });
+    });
+    rockInst.instanceMatrix.needsUpdate = true;
+    rockInst.computeBoundingSphere();
+    root.add(rockInst);
+  }
 
   colliderGrid.insertMany(colliders);
 
@@ -840,3 +1649,103 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
     },
   };
 }
+
+export interface WorldTreePlacement {
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  rotY: number;
+  kind: 'broadleaf' | 'pine';
+  collider: SpatialAABB;
+}
+
+export function generateWorldTreePlacements(): WorldTreePlacement[] {
+  const rawCoords: [number, number, number, 'broadleaf' | 'pine'][] = [
+    // City Park Plaza & Residential Boulevards (well clear of roads & sidewalks)
+    [21, -26, 1.0, 'broadleaf'],
+    [41, -26, 1.0, 'broadleaf'],
+    [21, -40, 1.1, 'broadleaf'],
+    [41, -40, 0.95, 'broadleaf'],
+    [-12, -24, 1.0, 'broadleaf'],
+    [12, -24, 1.0, 'broadleaf'],
+    [-48, -24, 1.05, 'broadleaf'],
+    [48, -24, 1.05, 'broadleaf'],
+    // Neighborhood street trees just outside courtyard
+    [-9.5, -10.2, 0.98, 'broadleaf'],
+    [9.5, -10.2, 0.98, 'broadleaf'],
+  ];
+
+  let tSeed = 918273;
+  const tRand = () => {
+    tSeed = (tSeed * 1664525 + 1013904223) >>> 0;
+    return (tSeed & 0xffff) / 0xffff;
+  };
+
+  // Northern Mountain & Forest Conifer Grove (pine trees!)
+  for (let i = 0; i < 92; i++) {
+    const tx = -490 + tRand() * 440;
+    const tz = -620 + tRand() * 230;
+    if (Math.abs(tx + 150) < 12 || Math.abs(tz + 580) < 12) continue;
+    rawCoords.push([tx, tz, 0.9 + tRand() * 0.72, 'pine']);
+  }
+
+  // Boosetan Niayesh & Mafi Avenue Plane/Walnut Trees
+  const mafiTrees: [number, number, number][] = [
+    [250, -92, 1.15], [274, -92, 1.1], [250, -120, 1.1], [274, -120, 1.15],
+    [254, -106, 0.95], [270, -106, 1.0],
+    [186, -130, 1.0], [224, -130, 1.0], [248, -130, 1.0], [278, -130, 1.0],
+    [186, -150, 1.0], [224, -150, 1.0], [248, -150, 1.0], [278, -150, 1.0],
+    [296, -168, 1.05], [296, -205, 1.05], [296, -108, 1.05], [296, -42, 1.05],
+  ];
+  for (const [tx, tz, sc] of mafiTrees) {
+    rawCoords.push([tx, tz, sc, 'broadleaf']);
+  }
+
+  // Countryside & Luxury Hills Trees (mix of broadleaf & hill pines)
+  for (let i = 0; i < 58; i++) {
+    const tx = tRand() > 0.5 ? 175 + tRand() * 120 : -410 + tRand() * 230;
+    const tz = -330 + tRand() * 480;
+    if (tx > 140 && tx < 318 && tz > -275 && tz < 0) continue;
+    if (Math.abs(tz + 16) < 14 || Math.abs(tz + 72) < 14 || Math.abs(tz - 220) < 16) continue;
+    rawCoords.push([tx, tz, 0.85 + tRand() * 0.55, tz < -210 ? 'pine' : 'broadleaf']);
+  }
+
+  const out: WorldTreePlacement[] = [];
+  for (let i = 0; i < rawCoords.length; i++) {
+    const [tx, tz, scale, kind] = rawCoords[i];
+    if (isOnPavedRoad(tx, tz)) continue;
+    if (tx > 297 && tx < 311 && tz > -270 && tz < 195) continue;
+    let insideBuilding = false;
+    for (const b of WORLD_BUILDINGS) {
+      if (Math.abs(tx - b.x) < b.w * 0.5 + 1.4 && Math.abs(tz - b.z) < b.d * 0.5 + 1.4) {
+        insideBuilding = true;
+        break;
+      }
+    }
+    if (insideBuilding) continue;
+
+    const gy = getTerrainHeight(tx, tz);
+    if (gy < -0.35) continue; // Keep trees out of water channels / sea
+
+    const r = (kind === 'pine' ? 0.34 : 0.36) * scale;
+    out.push({
+      x: tx,
+      y: gy,
+      z: tz,
+      scale,
+      rotY: i * 0.85,
+      kind,
+      collider: {
+        id: `tree-${kind[0]}-${i}`,
+        minX: tx - r,
+        maxX: tx + r,
+        minZ: tz - r,
+        maxZ: tz + r,
+        maxY: gy + 5.2 * scale,
+      },
+    });
+  }
+  return out;
+}
+

@@ -87,6 +87,24 @@ export class InputManager {
     this.analog.z = Math.max(-1, Math.min(1, z));
   }
 
+  public setAnalogSteer(x: number): void {
+    this.analog.x = Math.max(-1, Math.min(1, x));
+  }
+
+  public setAnalogThrottle(z: number): void {
+    this.analog.z = Math.max(-1, Math.min(1, z));
+  }
+
+  public resetVirtualDriving(): void {
+    this.analog.x = 0;
+    this.analog.z = 0;
+    this.virtual.forward = false;
+    this.virtual.backward = false;
+    this.virtual.left = false;
+    this.virtual.right = false;
+    this.virtual.handbrake = false;
+  }
+
   public triggerShift(dir: 'up' | 'down'): void {
     if (dir === 'up') this.pendingShiftUp = true;
     else this.pendingShiftDown = true;

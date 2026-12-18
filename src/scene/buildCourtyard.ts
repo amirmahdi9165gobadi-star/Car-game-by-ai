@@ -181,14 +181,63 @@ export function buildCourtyard(anisotropy: number): CourtyardEnvironmentRig {
   }
 
   // =========================================================================
-  // 2. HOUSE FACADE (+Z = +7.5, PHOTOS 1 & 3)
+  // 2. HOUSE FACADE (+Z = +7.5, PHOTOS 1 & 3) + IRANIAN BRICK/TRAVERTINE RELIEF
   // =========================================================================
+  const travertineTrimMat = new THREE.MeshStandardMaterial({
+    color: 0xdccbb4,
+    roughness: 0.72,
+    metalness: 0.04,
+  });
+  const woodDoorMat = new THREE.MeshStandardMaterial({
+    color: 0x5c3a24,
+    roughness: 0.65,
+    metalness: 0.08,
+  });
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: 0xd4a94f,
+    roughness: 0.28,
+    metalness: 0.84,
+  });
+  const lanternGlowMat = new THREE.MeshStandardMaterial({
+    color: 0xfff3d4,
+    emissive: 0xffb84d,
+    emissiveIntensity: 1.45,
+    roughness: 0.22,
+  });
+
   // Main 2-story house facade wall
   addBox(root, 12.2, 6.2, 0.5, 0, 3.1, 7.75, houseWallMat, true, true, true);
-  // Black polished stone baseboard plinth at bottom of house wall
-  addBox(root, 11.4, 0.36, 0.06, 0, 0.18, 7.49, darkStoneMat, false, true);
+  // Black polished stone baseboard plinth + horizontal travertine mid-cornice
+  addBox(root, 11.4, 0.38, 0.06, 0, 0.19, 7.49, darkStoneMat, false, true);
+  addBox(root, 11.8, 0.14, 0.12, 0, 3.08, 7.46, travertineTrimMat, true, true);
+  // Architectural vertical pilasters framing house facade bays
+  for (const px of [-5.25, -0.65, 2.05, 5.25]) {
+    addBox(root, 0.26, 6.1, 0.1, px, 3.05, 7.47, travertineTrimMat, true, true);
+  }
   // Roof parapet coping
-  addBox(root, 12.4, 0.18, 0.65, 0, 6.25, 7.75, stuccoWallMat, true, true);
+  addBox(root, 12.4, 0.22, 0.68, 0, 6.25, 7.75, travertineTrimMat, true, true);
+
+  // Framed House Entrance Door (right-side porch under stairs landing) + stone threshold
+  addBox(root, 1.32, 0.12, 0.55, 4.3, 0.06, 7.22, darkStoneMat, false, true);
+  addBox(root, 1.12, 2.28, 0.1, 4.3, 1.2, 7.46, darkIronMat, true, true);
+  addBox(root, 0.96, 2.12, 0.08, 4.3, 1.16, 7.43, woodDoorMat, true, true);
+  addBox(root, 0.62, 0.52, 0.09, 4.3, 1.62, 7.42, windowGlassMat, false, false);
+  addBox(root, 0.04, 0.18, 0.06, 3.92, 1.12, 7.36, brassMat, false, false);
+
+  // Warm courtyard outdoor wall lanterns
+  const addWallLantern = (lx: number, ly: number, lz: number, zDir: number) => {
+    const lg = new THREE.Group();
+    lg.position.set(lx, ly, lz);
+    addBox(lg, 0.06, 0.08, 0.14, 0, 0.06, zDir * 0.06, darkIronMat, false, false);
+    addBox(lg, 0.18, 0.04, 0.18, 0, 0.13, zDir * 0.12, darkIronMat, false, false);
+    addBox(lg, 0.13, 0.2, 0.13, 0, 0.01, zDir * 0.12, lanternGlowMat, false, false);
+    addBox(lg, 0.16, 0.04, 0.16, 0, -0.1, zDir * 0.12, darkIronMat, false, false);
+    root.add(lg);
+  };
+  addWallLantern(-4.2, 2.45, 7.46, -1);
+  addWallLantern(4.95, 2.45, 7.46, -1);
+  addWallLantern(-2.35, 2.38, -7.28, 1);
+  addWallLantern(2.35, 2.38, -7.28, 1);
 
   // Ground-wall ambient occlusion strips so walls sit naturally into tiles
   const addAoStrip = (w: number, d: number, x: number, z: number) => {
@@ -213,9 +262,9 @@ export function buildCourtyard(anisotropy: number): CourtyardEnvironmentRig {
     winGroup.position.set(wx, wy, 7.46);
     root.add(winGroup);
 
-    // Outer metal frame
+    // Outer metal frame + travertine sill ledge
     addBox(winGroup, w + 0.1, 0.08, 0.09, 0, h / 2, 0, whiteMetalMat);
-    addBox(winGroup, w + 0.1, 0.08, 0.09, 0, -h / 2, 0, whiteMetalMat);
+    addBox(winGroup, w + 0.2, 0.09, 0.16, 0, -h / 2 - 0.02, -0.02, travertineTrimMat);
     addBox(winGroup, 0.08, h, 0.09, -w / 2, 0, 0, whiteMetalMat);
     addBox(winGroup, 0.08, h, 0.09, w / 2, 0, 0, whiteMetalMat);
 
@@ -487,6 +536,55 @@ export function buildCourtyard(anisotropy: number): CourtyardEnvironmentRig {
     treeGroup.add(bMesh);
   }
 
+  // Lush Deciduous Leaf Canopy on Courtyard Tree (110 instanced clusters across branches)
+  const canopyLeafGeo = new THREE.DodecahedronGeometry(0.24, 0);
+  const canopyLeafMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.82,
+    metalness: 0.02,
+  });
+  const canopyCount = 110;
+  const treeCanopy = new THREE.InstancedMesh(canopyLeafGeo, canopyLeafMat, canopyCount);
+  const treeLeafDummy = new THREE.Object3D();
+  const treeLeafColor = new THREE.Color();
+  const canopyCenters = [
+    new THREE.Vector3(-0.35, 3.65, 0.15),
+    new THREE.Vector3(-1.2, 3.45, 0.95),
+    new THREE.Vector3(0.68, 3.85, 0.72),
+    new THREE.Vector3(-0.85, 4.15, -0.9),
+    new THREE.Vector3(-1.25, 3.4, 0.08),
+    new THREE.Vector3(0.65, 3.82, -0.48),
+  ];
+  for (let i = 0; i < canopyCount; i++) {
+    const hub = canopyCenters[i % canopyCenters.length];
+    const theta = (i * 2.39996) % (Math.PI * 2);
+    const rad = 0.25 + ((i * 17) % 100) * 0.0085;
+    const hOff = (((i * 29) % 100) / 100 - 0.35) * 0.85;
+    treeLeafDummy.position.set(
+      hub.x + Math.cos(theta) * rad,
+      hub.y + hOff,
+      hub.z + Math.sin(theta) * rad
+    );
+    treeLeafDummy.rotation.set(i * 0.41, i * 0.73, i * 0.29);
+    const s = 0.72 + ((i * 13) % 10) * 0.075;
+    treeLeafDummy.scale.set(s * 1.15, s * 0.82, s * 1.15);
+    treeLeafDummy.updateMatrix();
+    treeCanopy.setMatrixAt(i, treeLeafDummy.matrix);
+    // Natural pistachio/olive green + subtle warm amber leaf highlights
+    if (i % 7 === 0) {
+      treeLeafColor.setHSL(0.14 + (i % 4) * 0.015, 0.46, 0.36);
+    } else {
+      treeLeafColor.setHSL(0.24 + (i % 5) * 0.015, 0.40, 0.26 + (i % 6) * 0.03);
+    }
+    treeCanopy.setColorAt(i, treeLeafColor);
+  }
+  treeCanopy.instanceMatrix.needsUpdate = true;
+  if (treeCanopy.instanceColor) treeCanopy.instanceColor.needsUpdate = true;
+  treeCanopy.computeBoundingSphere();
+  treeCanopy.castShadow = true;
+  treeCanopy.receiveShadow = true;
+  treeGroup.add(treeCanopy);
+
   // Green leafy shrub in planter bed + volleyball resting on soil (Photo 2)
   const shrubLeafMat = new THREE.MeshStandardMaterial({
     color: 0x556f38,
@@ -545,12 +643,79 @@ export function buildCourtyard(anisotropy: number): CourtyardEnvironmentRig {
   // =========================================================================
   // 5. SIDE STUCCO WALLS, CLIMBING GRAPEVINE & WHITE FOAM SHEET (PHOTOS 3, 4, 7)
   // =========================================================================
-  // Left (+X = +5.65) and Right (-X = -5.65) perimeter stucco walls
+  // Left (+X = +5.65) and Right (-X = -5.65) perimeter stucco walls + travertine coping & plinth
   addBox(root, 0.36, 2.85, 15.2, 5.65, 1.425, 0, stuccoWallMat, true, true, true);
   addBox(root, 0.36, 2.85, 15.2, -5.65, 1.425, 0, stuccoWallMat, true, true, true);
-  // Concrete coping cap along side walls
-  addBox(root, 0.44, 0.10, 15.3, 5.65, 2.88, 0, stuccoWallMat);
-  addBox(root, 0.44, 0.10, 15.3, -5.65, 2.88, 0, stuccoWallMat);
+  addBox(root, 0.44, 0.12, 15.3, 5.65, 2.88, 0, travertineTrimMat);
+  addBox(root, 0.44, 0.12, 15.3, -5.65, 2.88, 0, travertineTrimMat);
+  addBox(root, 0.05, 0.30, 15.0, 5.45, 0.15, 0, darkStoneMat, false, true);
+  addBox(root, 0.05, 0.30, 15.0, -5.45, 0.15, 0, darkStoneMat, false, true);
+
+  // Gate flanking piers
+  addBox(root, 0.48, 2.98, 0.52, -2.05, 1.49, -7.48, travertineTrimMat, true, true, true);
+  addBox(root, 0.48, 2.98, 0.52, 2.05, 1.49, -7.48, travertineTrimMat, true, true, true);
+
+  // =========================================================================
+  // 5B. HOME GARAGE WORKSHOP CORNER ON -X WALL (X = -5.45..-4.65, CLEAR OF CAR LANE)
+  // =========================================================================
+  const workshopGroup = new THREE.Group();
+  root.add(workshopGroup);
+
+  // Sheltered corrugated roof canopy overhanging the workbench area
+  const awningMat = new THREE.MeshStandardMaterial({
+    color: 0x3b4856,
+    roughness: 0.55,
+    metalness: 0.48,
+  });
+  const awningMesh = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.05, 4.4), awningMat);
+  awningMesh.position.set(-4.85, 2.68, -2.0);
+  awningMesh.rotation.z = -0.14;
+  awningMesh.castShadow = true;
+  awningMesh.receiveShadow = true;
+  workshopGroup.add(awningMesh);
+  for (const sz of [-3.9, -2.0, -0.1]) {
+    const strut = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 1.35), darkIronMat);
+    strut.position.set(-5.05, 2.45, sz);
+    strut.rotation.y = Math.PI / 2;
+    strut.rotation.x = 0.38;
+    workshopGroup.add(strut);
+  }
+
+  // Steel & oak garage workbench + vise + red toolbox + pegboard tools
+  const benchGroup = new THREE.Group();
+  benchGroup.position.set(-5.05, 0, -1.65);
+  workshopGroup.add(benchGroup);
+  addBox(benchGroup, 0.68, 0.06, 1.75, 0, 0.86, 0, rustyWoodMat, true, true);
+  addBox(benchGroup, 0.60, 0.04, 1.65, 0, 0.24, 0, darkIronMat, false, true);
+  for (const lx of [-0.28, 0.28]) {
+    for (const lz of [-0.78, 0.78]) {
+      addBox(benchGroup, 0.05, 0.84, 0.05, lx, 0.42, lz, darkIronMat, true, true);
+    }
+  }
+  const redBoxMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.38, metalness: 0.45 });
+  const blueJugMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.42, metalness: 0.12 });
+  const silverToolMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.25, metalness: 0.85 });
+  addBox(benchGroup, 0.32, 0.22, 0.52, -0.06, 0.99, -0.45, redBoxMat, true, true);
+  addBox(benchGroup, 0.22, 0.26, 0.16, 0.02, 1.01, 0.52, blueJugMat, true, true);
+  // Wall tool pegboard
+  addBox(benchGroup, 0.04, 0.75, 1.45, -0.36, 1.52, 0, darkStoneMat, false, true);
+  for (let t = 0; t < 6; t++) {
+    addBox(benchGroup, 0.02, 0.26 - (t % 3) * 0.04, 0.04, -0.33, 1.55, -0.5 + t * 0.2, silverToolMat, false, false);
+  }
+
+  // Stacked spare wheels/tires + hydraulic floor jack tucked cleanly by -X wall
+  const spareTireMat = new THREE.MeshStandardMaterial({ color: 0x191b1f, roughness: 0.88, metalness: 0.04 });
+  const spareTireGeo = new THREE.TorusGeometry(0.24, 0.095, 10, 22);
+  for (let ti = 0; ti < 2; ti++) {
+    const tire = new THREE.Mesh(spareTireGeo, spareTireMat);
+    tire.rotation.x = Math.PI / 2;
+    tire.position.set(-5.12, 0.11 + ti * 0.19, -3.35);
+    tire.castShadow = true;
+    workshopGroup.add(tire);
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.12, 14), silverToolMat);
+    hub.position.set(-5.12, 0.11 + ti * 0.19, -3.35);
+    workshopGroup.add(hub);
+  }
 
   // White folded foam/insulation sheet leaning against +X wall with Persian print (Photos 3, 4, 7)
   const foamTex = createFoamSheetTexture(anisotropy);
@@ -644,12 +809,8 @@ export function buildCourtyard(anisotropy: number): CourtyardEnvironmentRig {
   root.add(leafInstanced);
 
   // =========================================================================
-  // 6. NEIGHBORHOOD HORIZON SILHOUETTES (NO FLOATING VOID OUTSIDE COURTYARD)
+  // 6. NEIGHBORHOOD HORIZON SILHOUETTES (IRANIAN BRICK/TRAVERTINE NEIGHBOR HOUSES)
   // =========================================================================
-  const neighborMat = new THREE.MeshStandardMaterial({
-    color: 0xd9d2c7,
-    roughness: 0.92,
-  });
   const neighborRoofMat = new THREE.MeshStandardMaterial({
     color: 0x8f887d,
     roughness: 0.88,
@@ -658,9 +819,13 @@ export function buildCourtyard(anisotropy: number): CourtyardEnvironmentRig {
   // Neighboring courtyard walls & side houses flanking the courtyard (open road ahead at -Z!)
   addBox(root, 12, 3.0, 0.5, -12, 1.5, -7.5, stuccoWallMat);
   addBox(root, 12, 3.0, 0.5, 12, 1.5, -7.5, stuccoWallMat);
-  addBox(root, 10, 6.2, 14, -11.5, 3.1, 1.5, neighborMat);
-  addBox(root, 10, 6.8, 14, 11.5, 3.4, 1.5, neighborRoofMat);
-  addBox(root, 34, 5.2, 7, 0, 2.6, 11.8, neighborMat);
+  addBox(root, 12, 0.12, 0.56, -12, 3.02, -7.5, travertineTrimMat);
+  addBox(root, 12, 0.12, 0.56, 12, 3.02, -7.5, travertineTrimMat);
+  addBox(root, 10, 6.4, 14, -11.5, 3.2, 1.5, houseWallMat);
+  addBox(root, 10.2, 0.22, 14.2, -11.5, 6.45, 1.5, travertineTrimMat);
+  addBox(root, 10, 6.8, 14, 11.5, 3.4, 1.5, travertineTrimMat);
+  addBox(root, 10.2, 0.22, 14.2, 11.5, 6.85, 1.5, neighborRoofMat);
+  addBox(root, 34, 5.2, 7, 0, 2.6, 11.8, houseWallMat);
 
   // Alley utility pole (placed along street side with crossbar)
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, 7.5, 10), neighborRoofMat);

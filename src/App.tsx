@@ -5,6 +5,7 @@ import {
   type HudSnapshot,
   type SceneController,
 } from './components/CourtyardCanvas';
+import { CarDrivingController } from './components/CarDrivingController';
 import { GarageModal } from './components/GarageModal';
 import { Minimap, type MinimapTelemetry } from './components/Minimap';
 import { MissionsModal } from './components/MissionsModal';
@@ -52,6 +53,7 @@ const INITIAL_HUD: HudSnapshot = {
   fuel: 100,
   health: 100,
   surface: 'concrete',
+  waterDepth: 0,
   regionId: 'old_residential',
   regionName: 'محله قدیمی و حیاط خانه',
   nearStation: null,
@@ -138,6 +140,11 @@ export default function App() {
       'ontouchstart' in window ||
       navigator.maxTouchPoints > 0
     );
+  });
+  const [drivingControllerEnabled, setDrivingControllerEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    const saved = window.localStorage.getItem('titan_driving_controller');
+    return saved !== 'false';
   });
 
   const controllerRef = useRef<SceneController | null>(null);
@@ -320,14 +327,57 @@ export default function App() {
     controllerRef.current?.setAnalogAxis(x, z);
   }, []);
 
+  const handleControllerSteer = useCallback((x: number) => {
+    controllerRef.current?.setAnalogSteer(x);
+  }, []);
+
+  const handleControllerThrottle = useCallback((z: number) => {
+    controllerRef.current?.setAnalogThrottle(z);
+  }, []);
+
+  const handleControllerHandbrake = useCallback((active: boolean) => {
+    controllerRef.current?.setVirtualKey('handbrake', active);
+  }, []);
+
+  const handleControllerHorn = useCallback((active: boolean) => {
+    controllerRef.current?.setHorn(active);
+  }, []);
+
+  const handleControllerCamera = useCallback(() => {
+    controllerRef.current?.cycleCameraMode();
+  }, []);
+
+  const handleControllerLights = useCallback(() => {
+    controllerRef.current?.toggleHeadlights();
+  }, []);
+
+  const handleControllerSiren = useCallback(() => {
+    controllerRef.current?.toggleSiren();
+  }, []);
+
+  const handleControllerExit = useCallback(() => {
+    controllerRef.current?.toggleCarEntry();
+  }, []);
+
+  const handleControllerShift = useCallback((dir: 'up' | 'down') => {
+    controllerRef.current?.shiftGear(dir);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('titan_driving_controller', String(drivingControllerEnabled));
+    }
+  }, [drivingControllerEnabled]);
+
   useEffect(() => {
     document.body.dataset.state = assetsReady ? phase : 'loading';
     document.body.dataset.mode = hud.mode;
+    document.body.dataset.camera = hud.carCameraMode;
     document.body.dataset.vehicle = selectedVehicle;
     if (phase !== 'playing') {
       controllerRef.current?.setAnalogAxis(0, 0);
     }
-  }, [phase, hud.mode, assetsReady, selectedVehicle]);
+  }, [phase, hud.mode, hud.carCameraMode, assetsReady, selectedVehicle]);
 
   const startGame = useCallback(() => {
     if (!assetsReady) return;
@@ -511,13 +561,13 @@ export default function App() {
               }}
             >
               <div className="text-[11px] font-bold tracking-wider uppercase text-[#1fb8c9] mb-1">
-                OPEN-WORLD DRIVING · 15 REGIONS · 9 VEHICLES
+                OPEN-WORLD DRIVING · 16 REGIONS · 9 VEHICLES
               </div>
               <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white mb-2">
                 تایتان: دنیای باز و شبیه‌ساز رانندگی
               </h1>
               <p className="text-xs sm:text-sm text-[#c2cbd4] leading-relaxed mb-4">
-                نقشه ۱۴۰۰×۱۴۰۰ متری شامل شهر مدرن، ساحل، کوهستان، جنگل، بندر، فرودگاه و پیست مسابقه با ۹ خودرو و موتور، فیزیک تعلیق ۴چرخ، گاراژ ارتقا و ترافیک زنده
+                نقشه ۱۴۰۰×۱۴۰۰ متری شامل محله مافی ارومیه و رودخانه شهرچای، شهر مدرن، ساحل، کوهستان، جنگل، بندر، فرودگاه و پیست مسابقه با ۹ خودرو و موتور، فیزیک تعلیق ۴چرخ، گاراژ ارتقا و ترافیک زنده
               </p>
 
               {/* Quick Showcase Selector from Owned Vehicles */}
@@ -591,7 +641,7 @@ export default function App() {
                   <div className="text-[9px] sm:text-[10px] text-[#94a3b8] truncate">
                     {hud.mode === 'foot'
                       ? 'Space پرش · Shift دویدن'
-                      : `${SURFACE_LABELS[hud.surface] ?? hud.surface} · ${cameraLabel}`}
+                      : `${hud.waterDepth > 0.06 ? 'آب / سیلاب' : (SURFACE_LABELS[hud.surface] ?? hud.surface)} · ${cameraLabel}`}
                   </div>
                 </div>
 
@@ -842,18 +892,41 @@ export default function App() {
             />
           )}
 
-          {/* Virtual Analog Joystick (Touch / Mobile) */}
-          {!garageOpen && !mapOpen && (
+          {/* Virtual Analog Joystick (Foot Mode on Touch / Mobile) */}
+          {!garageOpen && !mapOpen && hud.mode === 'foot' && (
             <div
-              className={`fixed left-3.5 bottom-32 sm:bottom-24 pointer-events-auto z-20 ${
+              className={`fixed left-3.5 bottom-24 sm:bottom-24 pointer-events-auto z-20 ${
                 hasTouch ? 'block' : 'md:hidden'
               }`}
             >
-              <VirtualJoystick
-                onChange={handleJoystickChange}
-                label={hud.mode === 'car' ? 'گاز / فرمان' : 'حرکت'}
-              />
+              <VirtualJoystick onChange={handleJoystickChange} label="حرکت" />
             </div>
+          )}
+
+          {/* Dedicated Multi-Touch Car Driving Controller (Android & All Devices) */}
+          {!garageOpen && !mapOpen && !settingsOpen && !missionsOpen && hud.mode === 'car' && drivingControllerEnabled && (
+            <CarDrivingController
+              cameraMode={hud.carCameraMode}
+              headlightsOn={hud.headlightsOn}
+              sirenOn={hud.sirenOn}
+              gateOpen={hud.gateOpen}
+              doorOpen={hud.doorOpen}
+              selectedVehicle={selectedVehicle}
+              transmission={hud.transmission}
+              gearLabel={hud.gearLabel}
+              onSteerChange={handleControllerSteer}
+              onThrottleChange={handleControllerThrottle}
+              onHandbrakeChange={handleControllerHandbrake}
+              onCycleCamera={handleControllerCamera}
+              onToggleHeadlights={handleControllerLights}
+              onToggleSiren={handleControllerSiren}
+              onToggleGate={() => controllerRef.current?.toggleGate()}
+              onToggleDoor={() => controllerRef.current?.toggleDoor()}
+              onHideController={() => setDrivingControllerEnabled(false)}
+              onHornChange={handleControllerHorn}
+              onToggleCarEntry={handleControllerExit}
+              onShiftGear={handleControllerShift}
+            />
           )}
 
           {/* Bottom Prompts + Dock */}
@@ -901,6 +974,7 @@ export default function App() {
                 )}
             </div>
 
+            {!(hud.mode === 'car' && drivingControllerEnabled) && (
             <div className="pointer-events-auto flex flex-col items-center">
               <button
                 type="button"
@@ -920,24 +994,26 @@ export default function App() {
                   className="rounded-xl border border-white/15 px-2.5 py-2 sm:px-3 sm:py-2 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 max-w-[96vw]"
                   style={{ backgroundColor: 'rgba(18, 22, 28, 0.92)' }}
                 >
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    data-testid="toggle-car-btn"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      controllerRef.current?.toggleCarEntry();
-                    }}
-                    className={`px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-bold cursor-pointer transition-colors ${
-                      hud.mode === 'car'
-                        ? 'bg-[#e56b4e] text-white hover:bg-[#f07d61]'
-                        : hud.canEnter
-                          ? 'bg-[#1fb8c9] text-[#0d1418] hover:bg-[#35cde0]'
-                          : 'bg-[#2a3038] text-[#cdd5de] hover:bg-[#363e48]'
-                    }`}
-                  >
-                    {hud.mode === 'car' ? 'پیاده شدن [F]' : 'سوار شدن [F]'}
-                  </button>
+                  {!(hud.mode === 'car' && drivingControllerEnabled) && (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-testid="toggle-car-btn"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        controllerRef.current?.toggleCarEntry();
+                      }}
+                      className={`px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-bold cursor-pointer transition-colors ${
+                        hud.mode === 'car'
+                          ? 'bg-[#e56b4e] text-white hover:bg-[#f07d61]'
+                          : hud.canEnter
+                            ? 'bg-[#1fb8c9] text-[#0d1418] hover:bg-[#35cde0]'
+                            : 'bg-[#2a3038] text-[#cdd5de] hover:bg-[#363e48]'
+                      }`}
+                    >
+                      {hud.mode === 'car' ? 'پیاده شدن [F]' : 'سوار شدن [F]'}
+                    </button>
+                  )}
 
                   {hud.mode === 'foot' && (
                     <button
@@ -953,7 +1029,7 @@ export default function App() {
                     </button>
                   )}
 
-                  {hud.mode === 'car' && (
+                  {hud.mode === 'car' && !drivingControllerEnabled && (
                     <button
                       type="button"
                       tabIndex={-1}
@@ -968,7 +1044,7 @@ export default function App() {
                     </button>
                   )}
 
-                  {hud.mode === 'car' && hud.transmission === 'manual' && (
+                  {hud.mode === 'car' && !drivingControllerEnabled && hud.transmission === 'manual' && (
                     <div className="flex items-center gap-1" dir="ltr">
                       <button
                         type="button"
@@ -1007,7 +1083,7 @@ export default function App() {
                     </button>
                   )}
 
-                  {selectedVehicle === 'police_interceptor' && (
+                  {selectedVehicle === 'police_interceptor' && !drivingControllerEnabled && (
                     <button
                       type="button"
                       tabIndex={-1}
@@ -1042,97 +1118,123 @@ export default function App() {
                     {hud.gateOpen ? 'بستن درب حیاط [G]' : 'باز کردن درب حیاط [G]'}
                   </button>
 
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      controllerRef.current?.toggleHeadlights();
-                    }}
-                    className={`px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold cursor-pointer ${
-                      hud.headlightsOn
-                        ? 'bg-[#f5c451] text-[#181c20]'
-                        : 'bg-[#2a3038] text-[#e1e6eb] hover:bg-[#363e48]'
-                    }`}
-                  >
-                    چراغ [L]
-                  </button>
+                  {!(hud.mode === 'car' && drivingControllerEnabled) && (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        controllerRef.current?.toggleHeadlights();
+                      }}
+                      className={`px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold cursor-pointer ${
+                        hud.headlightsOn
+                          ? 'bg-[#f5c451] text-[#181c20]'
+                          : 'bg-[#2a3038] text-[#e1e6eb] hover:bg-[#363e48]'
+                      }`}
+                    >
+                      چراغ [L]
+                    </button>
+                  )}
 
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    onContextMenu={(e) => e.preventDefault()}
-                    onPointerDown={(e) => {
-                      e.preventDefault();
-                      try {
-                        e.currentTarget.setPointerCapture(e.pointerId);
-                      } catch {
-                        // Ignore
-                      }
-                      controllerRef.current?.setHorn(true);
-                    }}
-                    onPointerUp={(e) => {
-                      try {
-                        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                          e.currentTarget.releasePointerCapture(e.pointerId);
+                  {hud.mode === 'car' && (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-testid="toggle-driving-controller-btn"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setDrivingControllerEnabled((v) => !v);
+                      }}
+                      className={`px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold cursor-pointer ${
+                        drivingControllerEnabled
+                          ? 'bg-[#1fb8c9]/20 text-[#5ce1f0] border border-[#1fb8c9]/50'
+                          : 'bg-[#2a3038] text-[#e1e6eb] hover:bg-[#363e48]'
+                      }`}
+                    >
+                      کنترلر لمسی
+                    </button>
+                  )}
+
+                  {!(hud.mode === 'car' && drivingControllerEnabled) && (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onContextMenu={(e) => e.preventDefault()}
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        try {
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                        } catch {
+                          // Ignore
                         }
-                      } catch {
-                        // Ignore
-                      }
-                      controllerRef.current?.setHorn(false);
-                    }}
-                    onPointerCancel={() => controllerRef.current?.setHorn(false)}
-                    onPointerLeave={() => controllerRef.current?.setHorn(false)}
-                    className="px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold bg-[#2a3038] text-[#e1e6eb] hover:bg-[#363e48] active:bg-[#1fb8c9] active:text-[#111] cursor-pointer touch-none select-none"
-                  >
-                    بوق [H]
-                  </button>
+                        controllerRef.current?.setHorn(true);
+                      }}
+                      onPointerUp={(e) => {
+                        try {
+                          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                            e.currentTarget.releasePointerCapture(e.pointerId);
+                          }
+                        } catch {
+                          // Ignore
+                        }
+                        controllerRef.current?.setHorn(false);
+                      }}
+                      onPointerCancel={() => controllerRef.current?.setHorn(false)}
+                      onLostPointerCapture={() => controllerRef.current?.setHorn(false)}
+                      className="px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold bg-[#2a3038] text-[#e1e6eb] hover:bg-[#363e48] active:bg-[#1fb8c9] active:text-[#111] cursor-pointer touch-none select-none"
+                    >
+                      بوق [H]
+                    </button>
+                  )}
 
-                  <div className="hidden md:flex items-center gap-1 border-r border-white/15 pr-2 mr-1 touch-none select-none" dir="ltr">
-                    {(
-                      [
-                        { key: 'left', text: 'A', aria: 'چپ' },
-                        { key: 'forward', text: 'W', aria: 'جلو' },
-                        { key: 'backward', text: 'S', aria: 'عقب / ترمز' },
-                        { key: 'right', text: 'D', aria: 'راست' },
-                      ] as const
-                    ).map((btn) => (
-                      <button
-                        key={btn.key}
-                        type="button"
-                        tabIndex={-1}
-                        aria-label={btn.aria}
-                        onContextMenu={(e) => e.preventDefault()}
-                        onPointerDown={(e) => {
-                          e.preventDefault();
-                          try {
-                            e.currentTarget.setPointerCapture(e.pointerId);
-                          } catch {
-                            // Ignore
-                          }
-                          controllerRef.current?.setVirtualKey(btn.key, true);
-                        }}
-                        onPointerUp={(e) => {
-                          try {
-                            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                              e.currentTarget.releasePointerCapture(e.pointerId);
+                  {!(hud.mode === 'car' && drivingControllerEnabled) && (
+                    <div className="hidden md:flex items-center gap-1 border-r border-white/15 pr-2 mr-1 touch-none select-none" dir="ltr">
+                      {(
+                        [
+                          { key: 'left', text: 'A', aria: 'چپ' },
+                          { key: 'forward', text: 'W', aria: 'جلو' },
+                          { key: 'backward', text: 'S', aria: 'عقب / ترمز' },
+                          { key: 'right', text: 'D', aria: 'راست' },
+                        ] as const
+                      ).map((btn) => (
+                        <button
+                          key={btn.key}
+                          type="button"
+                          tabIndex={-1}
+                          aria-label={btn.aria}
+                          onContextMenu={(e) => e.preventDefault()}
+                          onPointerDown={(e) => {
+                            e.preventDefault();
+                            try {
+                              e.currentTarget.setPointerCapture(e.pointerId);
+                            } catch {
+                              // Ignore
                             }
-                          } catch {
-                            // Ignore
-                          }
-                          controllerRef.current?.setVirtualKey(btn.key, false);
-                        }}
-                        onPointerCancel={() => controllerRef.current?.setVirtualKey(btn.key, false)}
-                        onPointerLeave={() => controllerRef.current?.setVirtualKey(btn.key, false)}
-                        className="w-8 h-8 rounded bg-[#2a3038] hover:bg-[#363e48] active:bg-[#1fb8c9] active:text-[#111] text-xs font-bold cursor-pointer touch-none select-none"
-                      >
-                        {btn.text}
-                      </button>
-                    ))}
-                  </div>
+                            controllerRef.current?.setVirtualKey(btn.key, true);
+                          }}
+                          onPointerUp={(e) => {
+                            try {
+                              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                                e.currentTarget.releasePointerCapture(e.pointerId);
+                              }
+                            } catch {
+                              // Ignore
+                            }
+                            controllerRef.current?.setVirtualKey(btn.key, false);
+                          }}
+                          onPointerCancel={() => controllerRef.current?.setVirtualKey(btn.key, false)}
+                          onLostPointerCapture={() => controllerRef.current?.setVirtualKey(btn.key, false)}
+                          className="w-8 h-8 rounded bg-[#2a3038] hover:bg-[#363e48] active:bg-[#1fb8c9] active:text-[#111] text-xs font-bold cursor-pointer touch-none select-none"
+                        >
+                          {btn.text}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
+            )}
           </div>
         </div>
       )}

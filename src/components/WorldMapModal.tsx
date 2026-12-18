@@ -56,12 +56,22 @@ export function WorldMapModal({
     paintRect(-520, -700, -10, -350, '#1e3c25'); // Forest
     paintRect(-10, -700, 420, -350, '#363b42'); // Mountain
     paintRect(330, -320, 565, -95, '#2b303a'); // Racing Circuit
+    paintRect(145, -265, 298, -8, '#1d2d30'); // Mafi Urmia
+    paintRect(244, -128, 280, -84, '#244f32'); // Niayesh Park
+    paintRect(299, -265, 309, 195, '#125e78'); // Shahar Chay River
     paintRect(20, 345, 580, 530, '#2c333c'); // Airport
     paintRect(-520, 200, -280, 460, '#27313b'); // Port
 
     // Roads
     for (const r of WORLD_ROADS) {
-      ctx.fillStyle = r.kind === 'dirt_road' ? '#7c6244' : r.kind === 'runway' ? '#64748b' : '#334155';
+      ctx.fillStyle =
+        r.kind === 'dirt_road'
+          ? '#7c6244'
+          : r.kind === 'runway'
+            ? '#64748b'
+            : r.kind === 'alley'
+              ? '#475569'
+              : '#334155';
       const rw = r.axis === 'x' ? r.max - r.min : r.width;
       const rd = r.axis === 'x' ? r.width : r.max - r.min;
       const cx = r.axis === 'x' ? (r.min + r.max) * 0.5 : r.coord;
@@ -76,6 +86,13 @@ export function WorldMapModal({
       const [bx, bz] = toPx(b.x - b.w / 2, b.z - b.d / 2);
       ctx.fillRect(bx, bz, Math.max(2, (b.w / WORLD_SPAN) * w), Math.max(2, (b.d / WORLD_SPAN) * h));
     }
+
+    // Mafi Imam Hossein Mosque marker
+    const [mqx, mqz] = toPx(219.5, -171);
+    ctx.fillStyle = '#14b8a6';
+    ctx.beginPath();
+    ctx.arc(mqx, mqz, 3.6, 0, Math.PI * 2);
+    ctx.fill();
 
     // Stations
     for (const st of WORLD_STATIONS) {
@@ -205,7 +222,7 @@ export function WorldMapModal({
           </div>
 
           <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
-            <div className="text-xs font-bold text-[#cbd5e1] mb-1">مناطق ۱۵گانه و سفر سریع</div>
+            <div className="text-xs font-bold text-[#cbd5e1] mb-1">مناطق ۱۶گانه و سفر سریع</div>
             {WORLD_REGIONS.map((reg) => {
               const discovered = discoveredRegions.includes(reg.id);
               return (

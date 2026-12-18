@@ -15,7 +15,8 @@ export interface EnvironmentEffectsRig {
     carDrift: number,
     carX: number,
     carY: number,
-    carZ: number
+    carZ: number,
+    waterDepth?: number
   ) => void;
   dispose: () => void;
 }
@@ -26,6 +27,65 @@ const _targetSun = new THREE.Color();
 const _targetHemiSky = new THREE.Color();
 const _targetHemiGround = new THREE.Color();
 const _sunDir = new THREE.Vector3();
+
+/**
+ * Natural outdoor sky + warm horizon + muted asphalt/earth ground PMREM cube map.
+ * Avoids the white ceiling softbox hotspots of RoomEnvironment that make cars look plastic.
+ */
+export function createOutdoorEnvironmentTexture(renderer: THREE.WebGLRenderer): THREE.Texture {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+
+  const domeGeo = new THREE.SphereGeometry(50, 32, 20);
+  const domeMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    uniforms: {},
+    vertexShader: `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vDir;
+      void main() {
+        float y = vDir.y;
+        vec3 zenith = vec3(0.27, 0.50, 0.78);
+        vec3 skyMid = vec3(0.56, 0.74, 0.90);
+        vec3 horizon = vec3(0.84, 0.87, 0.90);
+        vec3 ground = vec3(0.22, 0.21, 0.19);
+        vec3 darkEarth = vec3(0.11, 0.11, 0.10);
+
+        vec3 col;
+        if (y >= 0.0) {
+          float h = smoothstep(0.0, 0.28, y);
+          float z = smoothstep(0.22, 0.88, y);
+          col = mix(horizon, skyMid, h);
+          col = mix(col, zenith, z);
+          // Subtle soft directional sun scatter rather than sharp white box
+          vec3 sunDir = normalize(vec3(0.52, 0.68, -0.35));
+          float sunDot = max(0.0, dot(vDir, sunDir));
+          col += vec3(1.0, 0.94, 0.82) * pow(sunDot, 22.0) * 0.45;
+        } else {
+          float g = smoothstep(0.0, -0.38, y);
+          col = mix(horizon * 0.68, ground, smoothstep(0.0, -0.09, y));
+          col = mix(col, darkEarth, g);
+        }
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+
+  const dome = new THREE.Mesh(domeGeo, domeMat);
+  envScene.add(dome);
+  const envRT = pmrem.fromScene(envScene, 0.045);
+  domeGeo.dispose();
+  domeMat.dispose();
+  pmrem.dispose();
+  return envRT.texture;
+}
 
 export function createEnvironmentEffects(
   scene: THREE.Scene,
@@ -102,7 +162,7 @@ export function createEnvironmentEffects(
   let lastConfigKey = '';
 
   return {
-    update(dt, camX, camZ, timeOfDay, weather, quality, carSpeed, carDrift, carX, carY, carZ) {
+    update(dt, camX, camZ, timeOfDay, weather, quality, carSpeed, carDrift, carX, carY, carZ, waterDepth = 0) {
       const configKey = `${timeOfDay}|${weather}|${quality}`;
       const isRain = weather === 'rain' || weather === 'heavy_rain';
       const isHeavyRain = weather === 'heavy_rain';
@@ -112,55 +172,61 @@ export function createEnvironmentEffects(
       if (configKey !== lastConfigKey) {
         lastConfigKey = configKey;
 
-        let sunInt = 2.0;
-        let hemiInt = 0.55;
-        let rimInt = 0.42;
+        let sunInt = 1.62;
+        let hemiInt = 0.56;
+        let rimInt = 0.24;
         let winGlow = 0.08;
         let lampGlow = 0.12;
-        let exposure = 1.05;
+        let exposure = 0.90;
+        let envInt = 0.52;
         let elevDeg = 46;
         let azimDeg = 135;
 
         if (timeOfDay === 'sunrise') {
-          elevDeg = 8;
+          elevDeg = 10;
           azimDeg = 85;
           _targetSky.setHex(isOvercast ? 0x7b7882 : 0xde9d74);
           _targetFog.setHex(isOvercast ? 0x7a7882 : 0xe2a882);
           _targetSun.setHex(0xffb578);
           _targetHemiSky.setHex(0xf6be98);
           _targetHemiGround.setHex(0x52464b);
-          sunInt = isRain ? 0.9 : 1.75;
-          hemiInt = 0.5;
+          sunInt = isRain ? 0.85 : 1.50;
+          hemiInt = 0.52;
+          rimInt = 0.26;
           winGlow = 0.85;
           lampGlow = 1.4;
-          exposure = 1.02;
+          exposure = 0.94;
+          envInt = 0.48;
         } else if (timeOfDay === 'day') {
           elevDeg = isOvercast ? 34 : 46;
           azimDeg = 142;
-          _targetSky.setHex(isOvercast ? 0x8291a1 : 0x95b8db);
-          _targetFog.setHex(isOvercast ? 0x80909f : 0x9abbd9);
-          _targetSun.setHex(isOvercast ? 0xdde5ed : 0xfff0d4);
-          _targetHemiSky.setHex(0xa8c8ea);
-          _targetHemiGround.setHex(0x665e55);
-          sunInt = isHeavyRain ? 0.78 : isRain ? 0.98 : isOvercast ? 1.25 : 1.92;
-          hemiInt = isOvercast ? 0.62 : 0.48;
+          _targetSky.setHex(isOvercast ? 0x8291a1 : 0x92b6da);
+          _targetFog.setHex(isOvercast ? 0x80909f : 0x98b9d8);
+          _targetSun.setHex(isOvercast ? 0xdde5ed : 0xfff1d8);
+          _targetHemiSky.setHex(0x9ec2e6);
+          _targetHemiGround.setHex(0x5c544a);
+          sunInt = isHeavyRain ? 0.72 : isRain ? 0.92 : isOvercast ? 1.18 : 1.62;
+          hemiInt = isOvercast ? 0.62 : 0.56;
+          rimInt = 0.24;
           winGlow = isOvercast ? 0.42 : 0.06;
           lampGlow = isOvercast ? 0.85 : 0.1;
-          exposure = isRain ? 0.92 : 0.96;
+          exposure = isRain ? 0.88 : 0.90;
+          envInt = isOvercast ? 0.42 : 0.52;
         } else if (timeOfDay === 'sunset') {
-          elevDeg = 5.5;
+          elevDeg = 7.5;
           azimDeg = -115;
           _targetSky.setHex(isOvercast ? 0x675863 : 0xd88358);
           _targetFog.setHex(isOvercast ? 0x63555f : 0xd48058);
           _targetSun.setHex(0xff9448);
           _targetHemiSky.setHex(0xf0a678);
           _targetHemiGround.setHex(0x4a3b47);
-          sunInt = isRain ? 0.82 : 1.78;
-          hemiInt = 0.46;
-          rimInt = 0.55;
+          sunInt = isRain ? 0.78 : 1.52;
+          hemiInt = 0.48;
+          rimInt = 0.34;
           winGlow = 1.3;
           lampGlow = 2.0;
-          exposure = 0.98;
+          exposure = 0.92;
+          envInt = 0.44;
         } else {
           elevDeg = -6;
           azimDeg = 120;
@@ -169,12 +235,13 @@ export function createEnvironmentEffects(
           _targetSun.setHex(0x88b0ea);
           _targetHemiSky.setHex(0x2d4368);
           _targetHemiGround.setHex(0x141820);
-          sunInt = 0.54;
-          hemiInt = 0.36;
-          rimInt = 0.28;
+          sunInt = 0.52;
+          hemiInt = 0.38;
+          rimInt = 0.22;
           winGlow = 2.4;
           lampGlow = 3.4;
-          exposure = 1.08;
+          exposure = 1.04;
+          envInt = 0.28;
         }
 
         const phi = THREE.MathUtils.degToRad(90 - elevDeg);
@@ -205,12 +272,13 @@ export function createEnvironmentEffects(
         hemiLight.groundColor.copy(_targetHemiGround);
         hemiLight.intensity = hemiInt;
         rimLight.intensity = rimInt;
+        scene.environmentIntensity = envInt;
         renderer.toneMappingExposure = exposure;
 
         // Wet Asphalt PBR Specular/Roughness Shift
-        world.roadMaterial.roughness = isHeavyRain ? 0.12 : isRain ? 0.19 : 0.84;
-        world.roadMaterial.metalness = isHeavyRain ? 0.38 : isRain ? 0.28 : 0.08;
-        world.roadMaterial.envMapIntensity = isRain ? 1.9 : 0.9;
+        world.roadMaterial.roughness = isHeavyRain ? 0.14 : isRain ? 0.22 : 0.86;
+        world.roadMaterial.metalness = isHeavyRain ? 0.34 : isRain ? 0.24 : 0.06;
+        world.roadMaterial.envMapIntensity = isRain ? 1.25 : 0.45;
         world.roadMaterial.needsUpdate = true;
 
         for (const wm of world.windowMaterials) {
@@ -247,17 +315,35 @@ export function createEnvironmentEffects(
         posAttr.needsUpdate = true;
       }
 
-      // Pooled Drift Smoke / Wet Tire Spray
-      const shouldEmit = carDrift > 0.24 || (isRain && Math.abs(carSpeed) > 14);
+      // Pooled Drift Smoke / Wet Spray / River & Flood Splash
+      const inWater = waterDepth > 0.05;
+      if (inWater) {
+        smokeMat.color.setHex(0xe6f4ff);
+        smokeMat.opacity = 0.48;
+      } else {
+        smokeMat.color.setHex(0xd8dee6);
+        smokeMat.opacity = 0.36;
+      }
+
+      const shouldEmit =
+        carDrift > 0.24 ||
+        (isRain && Math.abs(carSpeed) > 14) ||
+        (inWater && Math.abs(carSpeed) > 1.8);
       if (shouldEmit) {
-        smokeSpawnAccum += dt * (carDrift > 0.24 ? 26 : 16);
+        const rate = inWater
+          ? (waterDepth > 0.14 ? 42 : 26)
+          : carDrift > 0.24
+            ? 28
+            : 16;
+        smokeSpawnAccum += dt * rate;
         while (smokeSpawnAccum >= 1) {
           smokeSpawnAccum -= 1;
           const idx = smokeCursor;
           smokeCursor = (smokeCursor + 1) % SMOKE_POOL;
-          smokePos[idx * 3] = carX + (Math.random() - 0.5) * 1.4;
-          smokePos[idx * 3 + 1] = carY + 0.24;
-          smokePos[idx * 3 + 2] = carZ + (Math.random() - 0.5) * 1.4;
+          const sideSpread = inWater ? 1.85 : 1.4;
+          smokePos[idx * 3] = carX + (Math.random() - 0.5) * sideSpread;
+          smokePos[idx * 3 + 1] = carY + (inWater ? 0.32 + Math.random() * 0.25 : 0.24);
+          smokePos[idx * 3 + 2] = carZ + (Math.random() - 0.5) * sideSpread;
           smokeAge[idx] = 0;
         }
       }

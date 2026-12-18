@@ -498,3 +498,190 @@ export function createArchitecturalFacadePbrSet(
     normalMap: makeDataTexture(normalData, w, h, anisotropy, false, 1, 1),
   };
 }
+
+/**
+ * 7. Authentic Iranian Apartment & Ground-Floor Shop Facade (Urmia Brick & Travertine)
+ * Renders warm 3cm clay brick / travertine stone courses, recessed residential windows with
+ * metal balustrades/balconies, and corrugated shop shutters (کرکره مغازه) on the ground floor.
+ */
+export function createIranianFacadePbrSet(
+  anisotropy: number,
+  seed: number,
+  warmBrick = true
+): FacadePbrSet {
+  const w = 512;
+  const h = 1024;
+
+  const colCanvas = document.createElement('canvas');
+  colCanvas.width = w;
+  colCanvas.height = h;
+  const cctx = colCanvas.getContext('2d')!;
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = w;
+  roughCanvas.height = h;
+  const rctx = roughCanvas.getContext('2d')!;
+
+  const emCanvas = document.createElement('canvas');
+  emCanvas.width = w;
+  emCanvas.height = h;
+  const ectx = emCanvas.getContext('2d')!;
+
+  const normHeight = new Float32Array(w * h);
+  normHeight.fill(0.84);
+
+  // Base Iranian warm travertine or baked-clay brick cladding
+  cctx.fillStyle = warmBrick ? '#c89b6e' : '#d8cbb8';
+  cctx.fillRect(0, 0, w, h);
+  rctx.fillStyle = '#d4d4d4';
+  rctx.fillRect(0, 0, w, h);
+  ectx.fillStyle = '#000000';
+  ectx.fillRect(0, 0, w, h);
+
+  let rng = seed * 1103515245 + 54321;
+  const nextRand = () => {
+    rng = (rng * 1664525 + 1013904223) >>> 0;
+    return (rng & 0xffff) / 0xffff;
+  };
+
+  // Horizontal stone / brick course mortar joints
+  const courseH = 14;
+  for (let y = 0; y < h - 180; y += courseH) {
+    cctx.fillStyle = warmBrick ? 'rgba(92, 56, 34, 0.22)' : 'rgba(110, 98, 82, 0.16)';
+    cctx.fillRect(0, y, w, 2);
+    const offset = ((y / courseH) % 2) * 24;
+    for (let x = offset; x < w; x += 48) {
+      cctx.fillRect(x, y, 2, courseH);
+      if (nextRand() > 0.65) {
+        cctx.fillStyle = warmBrick ? 'rgba(255, 224, 180, 0.08)' : 'rgba(255, 255, 255, 0.07)';
+        cctx.fillRect(x + 2, y + 2, 44, courseH - 3);
+      }
+    }
+  }
+
+  // Travertine horizontal floor slabs & balcony bands (5 residential floors above ground shops)
+  const cols = 4;
+  const rows = 5;
+  const topZoneH = h - 210;
+  const cellW = w / cols;
+  const cellH = topZoneH / rows;
+
+  for (let r = 0; r < rows; r++) {
+    const floorY = r * cellH;
+    cctx.fillStyle = '#e4d8c5';
+    cctx.fillRect(0, floorY, w, 12);
+    cctx.fillStyle = 'rgba(40, 32, 24, 0.32)';
+    cctx.fillRect(0, floorY + 12, w, 4);
+
+    for (let c = 0; c < cols; c++) {
+      const wx = Math.round(c * cellW + cellW * 0.2);
+      const wy = Math.round(floorY + cellH * 0.22);
+      const ww = Math.round(cellW * 0.6);
+      const wh = Math.round(cellH * 0.56);
+
+      // Stone window surround & brown aluminum frame
+      cctx.fillStyle = '#dfd4c2';
+      cctx.fillRect(wx - 6, wy - 6, ww + 12, wh + 10);
+      cctx.fillStyle = '#2d2722';
+      cctx.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
+
+      const roll = nextRand();
+      const glassGrad = cctx.createLinearGradient(wx, wy, wx, wy + wh);
+      glassGrad.addColorStop(0, '#4d6475');
+      glassGrad.addColorStop(1, '#1d2730');
+      cctx.fillStyle = glassGrad;
+      cctx.fillRect(wx, wy, ww, wh);
+
+      // White lacy / pleated curtains inside apartment windows
+      cctx.fillStyle = 'rgba(242, 238, 230, 0.32)';
+      cctx.fillRect(wx + 2, wy + 2, Math.round(ww * 0.34), wh - 4);
+      cctx.fillRect(wx + ww - Math.round(ww * 0.34) - 2, wy + 2, Math.round(ww * 0.34), wh - 4);
+
+      // Center mullion
+      cctx.fillStyle = '#2d2722';
+      cctx.fillRect(wx + Math.round(ww * 0.48), wy, 3, wh);
+
+      // Balcony railing bars on alternate columns
+      if ((c + r) % 2 === 0) {
+        cctx.fillStyle = '#25292e';
+        cctx.fillRect(wx - 4, wy + wh - 24, ww + 8, 3);
+        for (let bx = wx; bx <= wx + ww; bx += 10) {
+          cctx.fillRect(bx, wy + wh - 24, 2, 24);
+        }
+      }
+
+      rctx.fillStyle = '#242424';
+      rctx.fillRect(wx, wy, ww, wh);
+
+      for (let py = Math.max(0, wy); py < Math.min(h - 1, wy + wh); py++) {
+        for (let px = Math.max(0, wx); px < Math.min(w - 1, wx + ww); px++) {
+          normHeight[py * w + px] = 0.25;
+        }
+      }
+
+      if (roll > 0.34) {
+        ectx.fillStyle = roll > 0.68 ? '#ffd899' : '#ffe9c2';
+        ectx.fillRect(wx + 3, wy + 3, ww - 6, wh - 6);
+      }
+    }
+  }
+
+  // Ground-floor stone shopfronts + corrugated steel roll-up shutters (کرکره برقی)
+  cctx.fillStyle = '#383430';
+  cctx.fillRect(0, topZoneH, w, h - topZoneH);
+  cctx.fillStyle = '#e4d8c5';
+  cctx.fillRect(0, topZoneH, w, 14);
+
+  const shopColors = ['#1e3a5f', '#7c2d12', '#14532d', '#475569'];
+  for (let s = 0; s < 4; s++) {
+    const sx = Math.round(s * (w / 4) + 12);
+    const sw = Math.round(w / 4 - 24);
+    const sy = topZoneH + 26;
+    const sh = h - sy - 8;
+
+    // Shop signboard header
+    cctx.fillStyle = shopColors[(s + seed) % shopColors.length];
+    cctx.fillRect(sx, sy, sw, 30);
+    cctx.fillStyle = '#f8fafc';
+    cctx.fillRect(sx + 10, sy + 11, sw - 20, 6);
+
+    // Shop display glass or shutter slats
+    const shutterClosed = (s + seed) % 3 === 0;
+    if (shutterClosed) {
+      cctx.fillStyle = '#6c7580';
+      cctx.fillRect(sx, sy + 36, sw, sh - 36);
+      for (let ry = sy + 42; ry < sy + sh; ry += 8) {
+        cctx.fillStyle = 'rgba(20, 24, 28, 0.35)';
+        cctx.fillRect(sx, ry, sw, 2);
+      }
+    } else {
+      cctx.fillStyle = '#1e2c36';
+      cctx.fillRect(sx, sy + 36, sw, sh - 36);
+      cctx.fillStyle = 'rgba(255, 224, 168, 0.25)';
+      cctx.fillRect(sx + 6, sy + 42, sw - 12, sh - 52);
+      ectx.fillStyle = '#ffdf9e';
+      ectx.fillRect(sx + 6, sy + 42, sw - 12, sh - 52);
+      rctx.fillStyle = '#222222';
+      rctx.fillRect(sx, sy + 36, sw, sh - 36);
+    }
+  }
+
+  const normalData = buildNormalDataFromHeight(normHeight, w, h, 3.2);
+  const finalizeCanvas = (canvas: HTMLCanvasElement, isColor: boolean) => {
+    const t = new THREE.CanvasTexture(canvas);
+    t.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    t.wrapS = THREE.RepeatWrapping;
+    t.wrapT = THREE.RepeatWrapping;
+    t.anisotropy = anisotropy;
+    t.needsUpdate = true;
+    return t;
+  };
+
+  return {
+    map: finalizeCanvas(colCanvas, true),
+    roughnessMap: finalizeCanvas(roughCanvas, false),
+    emissiveMap: finalizeCanvas(emCanvas, true),
+    normalMap: makeDataTexture(normalData, w, h, anisotropy, false, 1, 1),
+  };
+}
+

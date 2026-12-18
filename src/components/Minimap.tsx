@@ -65,9 +65,32 @@ export function Minimap({ telemetryRef, onOpenFullMap }: MinimapProps) {
         ctx.fillRect(0, 0, Math.min(size, oceanEdgeX), size);
       }
 
+      // Shahar Chay River (East Urmia Mafi border)
+      const [rx0, rz0] = toPx(299, -265);
+      const [rx1, rz1] = toPx(309, 195);
+      if (rx1 >= 0 && rx0 <= size && rz1 >= 0 && rz0 <= size) {
+        ctx.fillStyle = '#125e78';
+        ctx.fillRect(rx0, rz0, rx1 - rx0, rz1 - rz0);
+      }
+
+      // Boosetan Niayesh Park (Mafi Urmia)
+      const [nx0, nz0] = toPx(244, -128);
+      const [nx1, nz1] = toPx(280, -84);
+      if (nx1 >= 0 && nx0 <= size && nz1 >= 0 && nz0 <= size) {
+        ctx.fillStyle = '#1e462a';
+        ctx.fillRect(nx0, nz0, nx1 - nx0, nz1 - nz0);
+      }
+
       // Roads from WORLD_ROADS
       for (const r of WORLD_ROADS) {
-        ctx.fillStyle = r.kind === 'dirt_road' ? '#5e4b36' : r.kind === 'runway' ? '#434b57' : '#2d3540';
+        ctx.fillStyle =
+          r.kind === 'dirt_road'
+            ? '#5e4b36'
+            : r.kind === 'runway'
+              ? '#434b57'
+              : r.kind === 'alley'
+                ? '#252c36'
+                : '#2d3540';
         const w = r.axis === 'x' ? r.max - r.min : r.width;
         const d = r.axis === 'x' ? r.width : r.max - r.min;
         const cx = r.axis === 'x' ? (r.min + r.max) * 0.5 : r.coord;

@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -8,10 +7,12 @@ import { CourtyardAudio } from '../audio/carAudio';
 import type { MinimapTelemetry } from '../components/Minimap';
 import { RapierPropWorld, WORLD_DYNAMIC_PROPS } from '../physics/rapierWorld';
 import { buildCourtyard } from '../scene/buildCourtyard';
-import { createEnvironmentEffects } from '../scene/environmentEffects';
+import { createEnvironmentEffects, createOutdoorEnvironmentTexture } from '../scene/environmentEffects';
 import {
   createVehicleRig,
-  preloadAllVehicleAssets,
+  ensureVehicleAssetLoaded,
+  preloadEssentialVehicleAssets,
+  streamRemainingVehicleAssets,
   type LoadedVehicleAssets,
   type VehicleRig,
 } from '../scene/vehicleLoader';
@@ -72,6 +73,7 @@ export interface HudSnapshot {
   fuel: number;
   health: number;
   surface: string;
+  waterDepth: number;
   regionId: RegionId;
   regionName: string;
   nearStation: WorldStationMarker | null;
@@ -104,6 +106,8 @@ export interface SceneController {
   triggerJump: () => void;
   setVirtualKey: (key: keyof InputState, pressed: boolean) => void;
   setAnalogAxis: (x: number, z: number) => void;
+  setAnalogSteer: (x: number) => void;
+  setAnalogThrottle: (z: number) => void;
 }
 
 export interface GameEngineCallbacks {
@@ -211,6 +215,7 @@ export class GameEngine {
   private freeYaw = -0.75;
   private freePitch = 0.35;
   private freeDist = 11.0;
+  private chaseYaw = 0;
   private cameraTrauma = 0;
   private lastStepDist = 0;
 
@@ -242,7 +247,7 @@ export class GameEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.96;
+    this.renderer.toneMappingExposure = 0.90;
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
     this.renderer.setSize(w, h);
@@ -256,28 +261,26 @@ export class GameEngine {
     this.scene.background = new THREE.Color(0x95b8db);
     this.scene.fog = new THREE.Fog(0x9abbd9, 85, 540);
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const roomEnv = new RoomEnvironment();
-    this.scene.environment = pmrem.fromScene(roomEnv, 0.04).texture;
-    roomEnv.dispose();
-    pmrem.dispose();
+    this.scene.environment = createOutdoorEnvironmentTexture(this.renderer);
+    this.scene.environmentIntensity = 0.52;
 
     this.camera = new THREE.PerspectiveCamera(58, w / h, 0.1, 1400);
     this.camera.position.set(3.2, 1.85, 3.0);
     this.camera.lookAt(0.1, 0.72, -0.35);
 
-    this.hemiLight = new THREE.HemisphereLight(0xa8c8ea, 0x665e55, 0.48);
+    this.hemiLight = new THREE.HemisphereLight(0xa8c8ea, 0x665e55, 0.56);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff0d4, 1.92);
+    this.sunLight = new THREE.DirectionalLight(0xfff0d4, 1.62);
     this.sunLight.position.set(24, 38, -16);
-    this.sunLight.shadow.mapSize.set(1024, 1024);
+    const shadowSize = this.isSoftwareGl ? 512 : 1536;
+    this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
     this.sunLight.shadow.camera.near = 1;
-    this.sunLight.shadow.camera.far = 120;
-    this.sunLight.shadow.camera.left = -36;
-    this.sunLight.shadow.camera.right = 36;
-    this.sunLight.shadow.camera.top = 36;
-    this.sunLight.shadow.camera.bottom = -36;
+    this.sunLight.shadow.camera.far = 110;
+    this.sunLight.shadow.camera.left = -28;
+    this.sunLight.shadow.camera.right = 28;
+    this.sunLight.shadow.camera.top = 28;
+    this.sunLight.shadow.camera.bottom = -28;
     this.sunLight.shadow.bias = -0.0005;
     this.sunLight.shadow.normalBias = 0.025;
     this.scene.add(this.sunLight, this.sunLight.target);
@@ -374,9 +377,9 @@ export class GameEngine {
       this.composer.addPass(new OutputPass());
     }
 
-    // Preload all 8 GLB vehicle models & traffic templates
-    cb.onLoadingProgress(5, 'آماده‌سازی دنیای باز تایتان...', false, null);
-    preloadAllVehicleAssets(this.anisotropy, (pct, label) => {
+    // Fast two-phase GLB vehicle loading: essential boot assets first, then background stream
+    cb.onLoadingProgress(6, 'آماده‌سازی دنیای باز ارومیه...', false, null);
+    preloadEssentialVehicleAssets(initialVehicle, this.anisotropy, (pct, label) => {
       if (!this.disposed) cb.onLoadingProgress(pct, label, false, null);
     })
       .then((assets) => {
@@ -397,7 +400,16 @@ export class GameEngine {
         if (!this.isSoftwareGl) {
           this.renderer.compile(this.scene, this.camera);
         }
-        cb.onLoadingProgress(100, 'دنیای باز تایتان آماده است!', true, null);
+        cb.onLoadingProgress(100, 'دنیای باز آماده است!', true, null);
+
+        // Background-stream remaining vehicles seamlessly without blocking gameplay
+        streamRemainingVehicleAssets(
+          assets,
+          () => this.disposed,
+          (readyIds) => {
+            this.rebuildVehiclesMatching(readyIds);
+          }
+        );
       })
       .catch((err) => {
         if (this.disposed) return;
@@ -438,6 +450,8 @@ export class GameEngine {
       triggerJump: () => this.inputMgr.triggerJump(),
       setVirtualKey: (k, p) => this.inputMgr.setVirtualKey(k, p),
       setAnalogAxis: (x, z) => this.inputMgr.setAnalogAxis(x, z),
+      setAnalogSteer: (x) => this.inputMgr.setAnalogSteer(x),
+      setAnalogThrottle: (z) => this.inputMgr.setAnalogThrottle(z),
     };
   }
 
@@ -498,20 +512,31 @@ export class GameEngine {
     this.world.vehicles[idx].vehicleId = id;
     this.world.selectedVehicle = id;
 
-    if (this.vehicleRigs[idx]) {
-      this.scene.remove(this.vehicleRigs[idx].root);
-      this.vehicleRigs[idx].dispose();
-    }
-    const rig = createVehicleRig(id, this.loadedAssets, this.anisotropy, this.isSoftwareGl, cust);
-    const v = this.world.vehicles[idx];
-    rig.root.position.set(v.x, v.y, v.z);
-    rig.root.rotation.y = v.yaw;
-    rig.setHeadlights(v.headlightsOn);
-    rig.setDoorOpen(v.doorOpen);
-    this.vehicleRigs[idx] = rig;
-    this.scene.add(rig.root);
+    const applyRigForIndex = () => {
+      if (this.disposed || this.world.vehicles[idx]?.vehicleId !== id) return;
+      const latestCfg = this.cb.getVehicleConfig(id)?.customization ?? cust;
+      if (this.vehicleRigs[idx]) {
+        this.scene.remove(this.vehicleRigs[idx].root);
+        this.vehicleRigs[idx].dispose();
+      }
+      const rig = createVehicleRig(id, this.loadedAssets, this.anisotropy, this.isSoftwareGl, latestCfg);
+      const v = this.world.vehicles[idx];
+      rig.root.position.set(v.x, v.y, v.z);
+      rig.root.rotation.y = v.yaw;
+      rig.setHeadlights(v.headlightsOn);
+      rig.setDoorOpen(v.doorOpen);
+      this.vehicleRigs[idx] = rig;
+      this.scene.add(rig.root);
+    };
 
-    this.audio.setEngineProfile(VEHICLE_SPECS[id].engineProfile);
+    applyRigForIndex();
+    this.audio.setVehicleAudio(id, VEHICLE_SPECS[id].engineProfile);
+
+    if (this.loadedAssets) {
+      void ensureVehicleAssetLoaded(this.loadedAssets, id).then(() => {
+        applyRigForIndex();
+      });
+    }
   }
 
   public applyActiveCustomization(cust: VehicleCustomization): void {
@@ -521,6 +546,26 @@ export class GameEngine {
 
   public clearInputs(): void {
     this.inputMgr.clearAll();
+  }
+
+  private rebuildVehiclesMatching(ids: VehicleId[]): void {
+    const idSet = new Set(ids);
+    for (let i = 0; i < this.world.vehicles.length; i++) {
+      const v = this.world.vehicles[i];
+      if (!idSet.has(v.vehicleId)) continue;
+      if (this.vehicleRigs[i]) {
+        this.scene.remove(this.vehicleRigs[i].root);
+        this.vehicleRigs[i].dispose();
+      }
+      const cfg = this.cb.getVehicleConfig(v.vehicleId);
+      const rig = createVehicleRig(v.vehicleId, this.loadedAssets, this.anisotropy, this.isSoftwareGl, cfg.customization);
+      rig.root.position.set(v.x, v.y, v.z);
+      rig.root.rotation.y = v.yaw;
+      rig.setHeadlights(v.headlightsOn);
+      rig.setDoorOpen(v.doorOpen);
+      this.vehicleRigs[i] = rig;
+      this.scene.add(rig.root);
+    }
   }
 
   private rebuildAllVehicleRigs(): void {
@@ -538,7 +583,7 @@ export class GameEngine {
       this.scene.add(rig.root);
       return rig;
     });
-    this.audio.setEngineProfile(VEHICLE_SPECS[this.world.selectedVehicle].engineProfile);
+    this.audio.setVehicleAudio(this.world.selectedVehicle, VEHICLE_SPECS[this.world.selectedVehicle].engineProfile);
   }
 
   private showToast(msg: string): void {
@@ -562,7 +607,7 @@ export class GameEngine {
     const carName = VEHICLE_SPECS[this.world.selectedVehicle].name;
     if (result === 'entered') {
       this.audio.playDoorSound(false);
-      this.audio.setEngineProfile(VEHICLE_SPECS[this.world.selectedVehicle].engineProfile);
+      this.audio.setVehicleAudio(this.world.selectedVehicle, VEHICLE_SPECS[this.world.selectedVehicle].engineProfile);
       this.audio.startEngine();
       this.cabinLookYaw = 0;
       this.cabinLookPitch = -0.05;
@@ -574,6 +619,7 @@ export class GameEngine {
       this.audio.playDoorSound(true);
       this.audio.stopEngine();
       this.audio.setHorn(false);
+      this.inputMgr.resetVirtualDriving();
       this.showToast('از خودرو پیاده شدید');
     } else if (result === 'too_far') {
       this.showToast('به یک خودرو نزدیک‌تر شوید');
@@ -616,6 +662,7 @@ export class GameEngine {
 
   private snapCameraBehindCar(): void {
     const car = this.world.car;
+    this.chaseYaw = car.yaw;
     const rig = this.vehicleRigs[this.world.activeVehicleIndex];
     if (rig) {
       rig.root.position.set(car.x, car.y, car.z);
@@ -665,7 +712,7 @@ export class GameEngine {
     if (this.world.mode !== 'car') {
       this.world.mode = 'car';
       this.world.car.doorTargetOpen = false;
-      this.audio.setEngineProfile(VEHICLE_SPECS[this.world.selectedVehicle].engineProfile);
+      this.audio.setVehicleAudio(this.world.selectedVehicle, VEHICLE_SPECS[this.world.selectedVehicle].engineProfile);
       this.audio.startEngine();
     }
     const idx = this.world.activeVehicleIndex;
@@ -709,7 +756,7 @@ export class GameEngine {
     if (this.world.mode !== 'car') {
       this.world.mode = 'car';
       this.world.car.doorTargetOpen = false;
-      this.audio.setEngineProfile(VEHICLE_SPECS[this.world.selectedVehicle].engineProfile);
+      this.audio.setVehicleAudio(this.world.selectedVehicle, VEHICLE_SPECS[this.world.selectedVehicle].engineProfile);
       this.audio.startEngine();
     }
     this.snapCameraBehindCar();
@@ -783,13 +830,20 @@ export class GameEngine {
   }
 
   private onResize = (): void => {
+    if (this.disposed) return;
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
+    if (w <= 0 || h <= 0) return;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
     this.composer?.setSize(w, h);
     this.bloomPass?.setSize(w, h);
+    if (this.usePostProcessing && this.composer) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   };
 
   private afterDraw(cb: () => void): void {
@@ -830,8 +884,8 @@ export class GameEngine {
     if (this.phase === 'playing' && !this.garageOpen && !this.mapOpen) {
       const mergedInput = this.inputMgr.sampleMergedInput();
 
-      // Fixed 1/60s simulation accumulator (max 2 substeps per frame to prevent spiral)
-      this.accumulator = Math.min(FIXED_DT * 2, this.accumulator + dt);
+      // Fixed 1/60s simulation accumulator (max 5 substeps prevents slow-motion under 30fps)
+      this.accumulator = Math.min(FIXED_DT * 5, this.accumulator + dt);
       while (this.accumulator >= FIXED_DT) {
         this.accumulator -= FIXED_DT;
 
@@ -850,13 +904,29 @@ export class GameEngine {
         this.prevPlayerPose.z = this.world.player.z;
         this.prevPlayerPose.yaw = this.world.player.yaw;
 
-        this.livingAI?.step(FIXED_DT, this.world.car.x, this.world.car.z, this.world.car.speed);
+        this.livingAI?.step(
+          FIXED_DT,
+          this.world.car.x,
+          this.world.car.z,
+          this.world.car.speed,
+          this.openWorld.colliderGrid
+        );
+
+        const trafficList = this.livingAI ? this.livingAI.getActiveTraffic() : [];
+        const pedList = this.livingAI ? this.livingAI.getActivePedestrians() : [];
 
         if (this.world.mode === 'foot') {
           if (this.inputMgr.lookTurn.left) this.world.player.yaw += 2.1 * FIXED_DT;
           if (this.inputMgr.lookTurn.right) this.world.player.yaw -= 2.1 * FIXED_DT;
 
-          stepPlayerMovement(this.world, mergedInput, FIXED_DT, this.openWorld.colliderGrid);
+          stepPlayerMovement(
+            this.world,
+            mergedInput,
+            FIXED_DT,
+            this.openWorld.colliderGrid,
+            trafficList,
+            pedList
+          );
 
           if (this.world.player.walkDistance - this.lastStepDist >= 1.15) {
             this.lastStepDist = this.world.player.walkDistance;
@@ -864,14 +934,14 @@ export class GameEngine {
           }
         }
 
-        const trafficList = this.livingAI ? this.livingAI.getActiveTraffic() : [];
         stepCarPhysics(
           this.world,
           mergedInput,
           FIXED_DT,
           this.openWorld.colliderGrid,
           trafficList,
-          activeUpgrades
+          activeUpgrades,
+          pedList
         );
 
         if (this.world.lastCrashIntensity > 0.08) {
@@ -879,9 +949,12 @@ export class GameEngine {
           this.audio.playCrashImpact(this.world.lastCrashIntensity);
         }
 
-        // Check Airtime Stunt Achievement
-        if (this.world.lastAirtimeSec > 0.85) {
-          this.grantAchievement('airtime_stunt');
+        // Check Airtime Stunt Achievement & Suspension Landing Thud
+        if (this.world.lastAirtimeSec > 0.35) {
+          this.audio.playLandingThud(this.world.lastAirtimeSec);
+          if (this.world.lastAirtimeSec > 0.85) {
+            this.grantAchievement('airtime_stunt');
+          }
           this.world.lastAirtimeSec = 0;
         }
       }
@@ -889,13 +962,18 @@ export class GameEngine {
       // Step Rapier3D dynamic props once per rendered frame (never inside substep loop)
       this.rapierWorld.step(this.world.car.x, this.world.car.y, this.world.car.z, this.world.car.yaw);
 
-      // Audio updates at render rate
-      this.audio.updateDrivingAudio(
-        this.world.car.rpmNorm,
-        this.world.car.speed,
-        this.world.car.driftSlip,
-        this.world.mode === 'car'
-      );
+      // Audio updates at render rate (engine harmonics, surface roadbed, turbo BOV & siren)
+      this.audio.updateDrivingAudio({
+        rpmNorm: this.world.car.rpmNorm,
+        speedMs: this.world.car.speed,
+        driftSlip: this.world.car.driftSlip,
+        active: this.world.mode === 'car',
+        throttle: this.world.car.throttle,
+        surface: this.world.car.surface,
+        gear: this.world.car.gear,
+        sirenOn: this.world.car.sirenOn,
+        turboBoost: this.world.car.turboBoost,
+      });
 
       // Track distance & achievements
       if (this.world.distanceAccumM >= 50) {
@@ -910,6 +988,9 @@ export class GameEngine {
       const activeFocusX = this.world.mode === 'car' ? this.world.car.x : this.world.player.x;
       const activeFocusZ = this.world.mode === 'car' ? this.world.car.z : this.world.player.z;
 
+      const activeReg = getRegionAt(activeFocusX, activeFocusZ);
+      this.audio.updateEnvironmentAmbience(dt, activeReg.id, true, this.timeOfDay);
+
       // Region discovery & first-drive milestone
       if (this.world.car.z < -12) {
         this.grantAchievement('first_drive');
@@ -917,7 +998,7 @@ export class GameEngine {
       if (Math.abs(this.world.car.speed) * 3.6 >= 200) {
         this.grantAchievement('speed_demon_200');
       }
-      const reg = getRegionAt(activeFocusX, activeFocusZ);
+      const reg = activeReg;
       if (!this.discoveredCache.has(reg.id)) {
         this.discoveredCache.add(reg.id);
         this.cb.onRegionDiscovered(reg.id);
@@ -970,7 +1051,8 @@ export class GameEngine {
         }
       }
     } else {
-      this.audio.updateDrivingAudio(0, 0, 0, false);
+      this.audio.updateDrivingAudio({ rpmNorm: 0, speedMs: 0, driftSlip: 0, active: false });
+      this.audio.updateEnvironmentAmbience(dt, 'old_residential', false, this.timeOfDay);
     }
 
     // Sub-frame render pose interpolation eliminates 60Hz-vs-display micro-judder
@@ -1000,7 +1082,7 @@ export class GameEngine {
       const rig = this.vehicleRigs[i];
       const isActive = i === this.world.activeVehicleIndex;
       const distSq = (v.x - refFocusX) * (v.x - refFocusX) + (v.z - refFocusZ) * (v.z - refFocusZ);
-      const rigVisible = isActive || distSq < 320 * 320;
+      const rigVisible = isActive || distSq < 190 * 190;
       rig.root.visible = rigVisible;
       if (!rigVisible) continue;
 
@@ -1024,7 +1106,7 @@ export class GameEngine {
       rig.setWheelSpin(v.wheelSpin);
       rig.setBraking(v.braking);
       rig.setReversing(v.reversing);
-      rig.setBodySpring(v.pitch + v.pitchSpring, v.roll + v.rollSpring);
+      rig.setBodySpring(v.pitch + v.pitchSpring, v.roll + v.rollSpring, v.suspHeave);
       rig.setWheelCompression?.(v.wheelCompress);
       rig.setSpeedRatio?.(Math.min(1, Math.abs(v.speed) / VEHICLE_SPECS[v.vehicleId].topSpeedMs));
       rig.setSiren?.(v.sirenOn, this.elapsed);
@@ -1113,7 +1195,10 @@ export class GameEngine {
       activeFocusY,
       activeFocusZ,
       activeCarRenderYaw,
-      pRenderYaw
+      pRenderYaw,
+      activeCarRenderX,
+      activeCarRenderY,
+      activeCarRenderZ
     );
 
     // Dynamic Sky/Time/Weather & Pooled Tire Smoke/Wet Spray
@@ -1128,7 +1213,8 @@ export class GameEngine {
       this.world.car.driftSlip,
       activeCarRenderX,
       activeCarRenderY,
-      activeCarRenderZ
+      activeCarRenderZ,
+      this.world.car.waterDepth
     );
 
     // Update Minimap Telemetry
@@ -1180,7 +1266,10 @@ export class GameEngine {
     fy: number,
     fz: number,
     carYaw = this.world.car.yaw,
-    playerYaw = this.world.player.yaw
+    playerYaw = this.world.player.yaw,
+    carFx = fx,
+    carFy = fy,
+    carFz = fz
   ): void {
     const car = this.world.car;
     const spec = VEHICLE_SPECS[this.world.selectedVehicle];
@@ -1194,23 +1283,29 @@ export class GameEngine {
       const angle = -0.68 + Math.sin(this.elapsed * 0.25) * 0.48;
       const radius = 5.35;
       _camTargetPos.set(
-        fx + Math.sin(angle) * radius,
-        fy + 1.65 + Math.sin(this.elapsed * 0.35) * 0.08,
-        fz + Math.cos(angle) * radius
+        carFx + Math.sin(angle) * radius,
+        carFy + 1.65 + Math.sin(this.elapsed * 0.35) * 0.08,
+        carFz + Math.cos(angle) * radius
       );
-      _camTargetLook.set(fx - 0.15, fy + 0.65, fz - 0.1);
+      _camTargetLook.set(carFx - 0.15, carFy + 0.65, carFz - 0.1);
       this.camera.position.lerp(_camTargetPos, 1 - Math.exp(-3.5 * dt));
       this.camera.lookAt(_camTargetLook);
     } else if (this.garageOpen) {
-      const showcaseAngle = carYaw + this.orbitYaw + this.elapsed * 0.16;
-      _rayOrigin.set(fx - 0.85, fy + 0.72, fz);
+      const showcaseAngle = carYaw + this.orbitYaw + this.elapsed * 0.12;
+      const showDist = Math.max(5.4, spec.halfLength * 2.45);
+      _rayOrigin.set(carFx, carFy + (spec.category === 'suv' || spec.category === 'offroad' ? 0.92 : 0.72), carFz);
       _camTargetPos.set(
-        fx + Math.sin(showcaseAngle) * 6.1,
-        fy + 1.38 + Math.sin(this.orbitPitch) * 1.0,
-        fz + Math.cos(showcaseAngle) * 6.1
+        carFx + Math.sin(showcaseAngle) * showDist,
+        carFy + 1.52 + Math.sin(this.orbitPitch) * 0.9,
+        carFz + Math.cos(showcaseAngle) * showDist
       );
+      this.pullCameraInFromWalls(_rayOrigin, _camTargetPos, 2.5);
       this.camera.position.lerp(_camTargetPos, 1 - Math.exp(-14 * dt));
-      this.camera.lookAt(_rayOrigin);
+      // Offset look target gently right-of-car so car sits cleanly in the left showcase space beside GarageModal
+      const rightX = Math.cos(showcaseAngle) * 0.65;
+      const rightZ = -Math.sin(showcaseAngle) * 0.65;
+      _camTargetLook.set(_rayOrigin.x + rightX, _rayOrigin.y, _rayOrigin.z + rightZ);
+      this.camera.lookAt(_camTargetLook);
     } else if (this.world.mode === 'foot') {
       // Smooth 3rd-person shoulder follow camera over articulated avatar
       const yaw = playerYaw;
@@ -1260,13 +1355,31 @@ export class GameEngine {
         this.camera.lookAt(_camTargetLook);
       } else if (this.world.carCameraMode === 'chase' || this.world.carCameraMode === 'close') {
         const isClose = this.world.carCameraMode === 'close';
-        const dist = isClose ? 4.2 : 5.7 + speedNorm * 1.1;
-        const height = isClose ? 1.65 : 2.32;
+        const dist = isClose ? 4.35 : 5.75 + speedNorm * 1.15;
+        const height = isClose ? 1.65 : 2.3;
+
+        // Smooth velocity-blended chase yaw eliminates jerky camera snapping on sharp steers/drifts
+        let targetChaseYaw = carYaw;
+        if (car.speed > 2.2) {
+          const velYaw = Math.atan2(car.vx, car.vz);
+          let yawDelta = velYaw - carYaw;
+          while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
+          while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
+          const velBlend = THREE.MathUtils.clamp((car.speed - 2.2) / 22, 0, 1) * 0.42;
+          targetChaseYaw = carYaw + yawDelta * velBlend;
+        }
+        let chaseDiff = targetChaseYaw - this.chaseYaw;
+        while (chaseDiff > Math.PI) chaseDiff -= Math.PI * 2;
+        while (chaseDiff < -Math.PI) chaseDiff += Math.PI * 2;
+        this.chaseYaw += chaseDiff * (1 - Math.exp(-5.8 * dt));
+
+        const camSin = Math.sin(this.chaseYaw);
+        const camCos = Math.cos(this.chaseYaw);
         _rayOrigin.set(fx, fy + 1.35, fz);
-        _camTargetPos.set(fx - sin * dist + sx, fy + height + sy, fz - cos * dist);
+        _camTargetPos.set(fx - camSin * dist + sx, fy + height + sy, fz - camCos * dist);
         this.pullCameraInFromWalls(_rayOrigin, _camTargetPos, 0.9);
-        this.camera.position.lerp(_camTargetPos, 1 - Math.exp(-9.5 * dt));
-        _camTargetLook.set(fx + sin * 1.8, fy + 0.78, fz + cos * 1.8);
+        this.camera.position.lerp(_camTargetPos, 1 - Math.exp(-11.5 * dt));
+        _camTargetLook.set(fx + sin * 2.0, fy + 0.82, fz + cos * 2.0);
         this.camera.lookAt(_camTargetLook);
       } else if (this.world.carCameraMode === 'cinematic') {
         targetFov = 52;
@@ -1367,6 +1480,7 @@ export class GameEngine {
       fuelInt,
       healthInt,
       car.surface,
+      Math.round(car.waterDepth * 100),
       activeRegion.id,
       nearStation?.id ?? '',
       this.transmission,
@@ -1399,6 +1513,7 @@ export class GameEngine {
       fuel: fuelInt,
       health: healthInt,
       surface: car.surface,
+      waterDepth: car.waterDepth,
       regionId: activeRegion.id,
       regionName: activeRegion.name,
       nearStation,

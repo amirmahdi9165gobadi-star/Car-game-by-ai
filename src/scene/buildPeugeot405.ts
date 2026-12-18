@@ -1,10 +1,14 @@
 import * as THREE from 'three';
 import type { VehicleCustomization } from '../types/game';
 import {
+  buildProWheelAssembly,
+  createRotorMaterial,
+  createTireMaterial,
+} from './automotiveDetail';
+import {
   createContactShadowTexture,
   createDashboardClusterTexture,
   createHeadlightLensTexture,
-  createHubcapTexture,
   createLicensePlateTexture,
   createPeugeotBadgeTexture,
   createRearShelfTexture,
@@ -31,14 +35,15 @@ export interface Peugeot405Rig {
   setHeadlights: (on: boolean) => void;
   setBraking: (braking: boolean) => void;
   setReversing: (reversing: boolean) => void;
-  setBodySpring: (pitch: number, roll: number) => void;
+  setBodySpring: (pitch: number, roll: number, heave?: number) => void;
+  setWheelCompression?: (compress: [number, number, number, number]) => void;
   applyCustomization: (cust: VehicleCustomization) => void;
 }
 
 /**
  * Builds a smooth lofted BufferGeometry from a grid of 3D rows (each row has equal length).
  */
-function createLoftedSurface(rows: THREE.Vector3[][]): THREE.BufferGeometry {
+function createLoftedSurface(rows: THREE.Vector3[][], flipWinding = false): THREE.BufferGeometry {
   const numRows = rows.length;
   const numCols = rows[0].length;
   const positions = new Float32Array(numRows * numCols * 3);
@@ -63,8 +68,13 @@ function createLoftedSurface(rows: THREE.Vector3[][]): THREE.BufferGeometry {
       const b = a + 1;
       const d = (r + 1) * numCols + c;
       const e = d + 1;
-      indices.push(a, d, b);
-      indices.push(b, d, e);
+      if (flipWinding) {
+        indices.push(a, b, d);
+        indices.push(b, e, d);
+      } else {
+        indices.push(a, d, b);
+        indices.push(b, d, e);
+      }
     }
   }
 
@@ -184,61 +194,67 @@ export function buildPeugeot405(
   const bodyTiltGroup = new THREE.Group();
   root.add(bodyTiltGroup);
 
-  // --- Calibrated PBR Automotive Materials ---
+  // --- Calibrated PBR Automotive Materials (natural metallic paint, smoked glass, matte trim) ---
   const bodyPaintMat = new THREE.MeshPhysicalMaterial({
-    color: 0x4b5661,
-    metalness: 0.68,
-    roughness: 0.21,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.06,
-    envMapIntensity: 1.4,
-    side: THREE.DoubleSide,
+    color: 0x7c858e,
+    metalness: 0.42,
+    roughness: 0.27,
+    clearcoat: isSoftwareGl ? 0.35 : 0.62,
+    clearcoatRoughness: 0.11,
+    envMapIntensity: 0.6,
+    reflectivity: 0.58,
   });
 
   const darkTrimMat = new THREE.MeshStandardMaterial({
     color: 0x1b1e22,
-    roughness: 0.74,
+    roughness: 0.78,
     metalness: 0.08,
+    envMapIntensity: 0.45,
   });
 
   const bumperMat = new THREE.MeshStandardMaterial({
-    color: 0x222529,
-    roughness: 0.66,
-    metalness: 0.1,
+    color: 0x22262b,
+    roughness: 0.72,
+    metalness: 0.08,
+    envMapIntensity: 0.48,
   });
 
   const chromeMat = new THREE.MeshStandardMaterial({
-    color: 0xe2e7ec,
-    roughness: 0.14,
-    metalness: 0.94,
+    color: 0xd0d6de,
+    roughness: 0.2,
+    metalness: 0.86,
+    envMapIntensity: 0.72,
   });
 
-  const turquoiseMat = new THREE.MeshStandardMaterial({
-    color: 0x1cb6c8,
-    roughness: 0.28,
-    metalness: 0.25,
+  const rubStripMat = new THREE.MeshStandardMaterial({
+    color: 0x16191d,
+    roughness: 0.82,
+    metalness: 0.05,
+    envMapIntensity: 0.35,
   });
 
   const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0xb8d0df,
-    metalness: 0.12,
-    roughness: 0.04,
+    color: 0x14222e,
+    metalness: 0.14,
+    roughness: 0.08,
     transparent: true,
-    opacity: 0.36,
-    clearcoat: 1.0,
-    envMapIntensity: 1.75,
+    opacity: 0.56,
+    clearcoat: 0.68,
+    clearcoatRoughness: 0.07,
+    envMapIntensity: 0.72,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
 
   const rearGlassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x8ea3b0,
-    metalness: 0.1,
-    roughness: 0.06,
+    color: 0x101c26,
+    metalness: 0.14,
+    roughness: 0.09,
     transparent: true,
-    opacity: 0.42,
-    clearcoat: 1.0,
-    envMapIntensity: 1.6,
+    opacity: 0.64,
+    clearcoat: 0.65,
+    clearcoatRoughness: 0.08,
+    envMapIntensity: 0.68,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
@@ -372,10 +388,12 @@ export function buildPeugeot405(
   const archFlareGeo = new THREE.TorusGeometry(0.376, 0.022, 10, 24, Math.PI);
   archFlareGeo.rotateY(Math.PI / 2);
 
+  const archLinerMat = darkTrimMat.clone();
+  archLinerMat.side = THREE.DoubleSide;
   for (const [wx, wz] of wheelArchPositions) {
-    const archGeo = new THREE.CylinderGeometry(0.37, 0.37, 0.30, 20, 1, false, 0, Math.PI);
+    const archGeo = new THREE.CylinderGeometry(0.37, 0.37, 0.28, 20, 1, true, 0, Math.PI);
     archGeo.rotateZ(Math.PI / 2);
-    const arch = new THREE.Mesh(archGeo, darkTrimMat);
+    const arch = new THREE.Mesh(archGeo, archLinerMat);
     arch.position.set(wx, 0.31, wz);
     bodyTiltGroup.add(arch);
 
@@ -474,21 +492,21 @@ export function buildPeugeot405(
   const fasciaMesh = new THREE.Mesh(createLoftedSurface(fasciaRows), darkTrimMat);
   bodyTiltGroup.add(fasciaMesh);
 
-  // Windshield cowl vent + curved 2-slat Peugeot grille
+  // Windshield cowl vent + authentic 3-slat Pininfarina Peugeot 405 grille
   addPanel(bodyTiltGroup, 1.42, 0.036, 0.14, 0, 0.89, 0.84, darkTrimMat, false, 0.015, 0.006);
-  for (const gy of [0.652, 0.598]) {
+  for (const gy of [0.656, 0.624, 0.592]) {
     const slatCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-0.36, gy, 2.075),
       new THREE.Vector3(0, gy, 2.104),
       new THREE.Vector3(0.36, gy, 2.075),
     ]);
-    const slat = new THREE.Mesh(new THREE.TubeGeometry(slatCurve, 16, 0.012, 8, false), bodyPaintMat);
-    slat.castShadow = true;
+    const slat = new THREE.Mesh(new THREE.TubeGeometry(slatCurve, 16, 0.0085, 8, false), bodyPaintMat);
+    slat.castShadow = !isSoftwareGl;
     bodyTiltGroup.add(slat);
   }
-  addPanel(bodyTiltGroup, 0.14, 0.125, 0.04, 0, 0.625, 2.092, darkTrimMat, false, 0.018, 0.006);
-  const frontBadge = new THREE.Mesh(new THREE.PlaneGeometry(0.092, 0.092), badgeMat);
-  frontBadge.position.set(0, 0.625, 2.115);
+  addPanel(bodyTiltGroup, 0.135, 0.12, 0.04, 0, 0.624, 2.092, darkTrimMat, false, 0.018, 0.006);
+  const frontBadge = new THREE.Mesh(new THREE.PlaneGeometry(0.095, 0.095), badgeMat);
+  frontBadge.position.set(0, 0.624, 2.116);
   bodyTiltGroup.add(frontBadge);
 
   // Recessed Contoured Halogen Headlights + Wrap-around Corner Blinkers
@@ -496,27 +514,29 @@ export function buildPeugeot405(
     map: headlightTex,
     color: 0xd4dde5,
     emissive: 0xffe4b5,
-    emissiveIntensity: 0.06,
-    roughness: 0.08,
-    metalness: 0.25,
-    clearcoat: 1.0,
+    emissiveIntensity: 0.08,
+    roughness: 0.14,
+    metalness: 0.2,
+    clearcoat: 0.65,
+    envMapIntensity: 0.65,
   });
   const headlightMatOn = new THREE.MeshPhysicalMaterial({
     map: headlightTex,
     color: 0xffffff,
     emissive: 0xfff0cc,
     emissiveIntensity: 2.3,
-    roughness: 0.06,
+    roughness: 0.08,
     metalness: 0.2,
-    clearcoat: 1.0,
+    clearcoat: 0.7,
   });
   const cornerLampMat = new THREE.MeshPhysicalMaterial({
-    color: 0xdce4ea,
-    emissive: 0xffaa33,
-    emissiveIntensity: 0.14,
-    roughness: 0.12,
-    metalness: 0.18,
-    clearcoat: 0.9,
+    color: 0xe2e8ee,
+    emissive: 0xff9f28,
+    emissiveIntensity: 0.16,
+    roughness: 0.16,
+    metalness: 0.16,
+    clearcoat: 0.65,
+    envMapIntensity: 0.6,
   });
 
   const headlightGlowMeshes: THREE.Mesh[] = [];
@@ -538,20 +558,26 @@ export function buildPeugeot405(
     bodyTiltGroup.add(corner);
   }
 
-  // Rounded U-Shaped Front Bumper + Turquoise Accent Molding + Plate (flush with fenders, clear of wheel wells)
+  // Authentic Peugeot 405 GLX Front Bumper: matte dark lower valance, ribbed black rub strip & fine chrome trim
   const frontBumper = createRoundedBumperMesh(1.56, 0.30, 0.19, 0.14, 0.11, bumperMat);
   frontBumper.position.set(0, 0.29, 2.16);
   frontBumper.rotation.y = Math.PI;
   bodyTiltGroup.add(frontBumper);
 
-  const frontTurquoise = createRoundedBumperMesh(1.58, 0.28, 0.016, 0.14, 0.03, turquoiseMat);
-  frontTurquoise.position.set(0, 0.495, 2.165);
-  frontTurquoise.rotation.y = Math.PI;
-  frontTurquoise.castShadow = false;
-  bodyTiltGroup.add(frontTurquoise);
+  const frontRubStrip = createRoundedBumperMesh(1.57, 0.29, 0.024, 0.14, 0.03, rubStripMat);
+  frontRubStrip.position.set(0, 0.455, 2.166);
+  frontRubStrip.rotation.y = Math.PI;
+  frontRubStrip.castShadow = false;
+  bodyTiltGroup.add(frontRubStrip);
+
+  const frontChromeAccent = createRoundedBumperMesh(1.575, 0.28, 0.01, 0.14, 0.026, chromeMat);
+  frontChromeAccent.position.set(0, 0.494, 2.166);
+  frontChromeAccent.rotation.y = Math.PI;
+  frontChromeAccent.castShadow = false;
+  bodyTiltGroup.add(frontChromeAccent);
 
   const frontPlate = new THREE.Mesh(createRoundedPanelGeo(0.52, 0.115, 0.016, 0.008, 0.003), plateMat);
-  frontPlate.position.set(0, 0.405, 2.185);
+  frontPlate.position.set(0, 0.39, 2.185);
   bodyTiltGroup.add(frontPlate);
 
   // =========================================================================
@@ -606,11 +632,14 @@ export function buildPeugeot405(
     }
     trunkRows.push(row);
   }
-  const trunkMesh = new THREE.Mesh(createLoftedSurface(trunkRows), bodyPaintMat);
+  const trunkMesh = new THREE.Mesh(createLoftedSurface(trunkRows, true), bodyPaintMat);
   rightRearShadows(trunkMesh);
   bodyTiltGroup.add(trunkMesh);
 
-  addPanel(bodyTiltGroup, 0.06, 0.036, 0.02, 0, 0.565, -2.142, chromeMat, false, 0.01, 0.004);
+  // Classic Peugeot 405 ribbed black rear trunk garnish bridge between taillights + chrome trunk lock
+  addPanel(bodyTiltGroup, 0.77, 0.155, 0.026, 0, 0.625, -2.132, rubStripMat, false, 0.01, 0.004);
+  addPanel(bodyTiltGroup, 0.75, 0.012, 0.028, 0, 0.635, -2.134, darkTrimMat, false, 0.004, 0.002);
+  addPanel(bodyTiltGroup, 0.055, 0.032, 0.02, 0, 0.565, -2.144, chromeMat, false, 0.01, 0.004);
 
   const tailRedOffMat = new THREE.MeshPhysicalMaterial({
     map: taillightRedTex,
@@ -697,7 +726,7 @@ export function buildPeugeot405(
     }
     roofRows.push(row);
   }
-  const roofMesh = new THREE.Mesh(createLoftedSurface(roofRows), bodyPaintMat);
+  const roofMesh = new THREE.Mesh(createLoftedSurface(roofRows, true), bodyPaintMat);
   rightRearShadows(roofMesh);
   bodyTiltGroup.add(roofMesh);
 
@@ -773,7 +802,7 @@ export function buildPeugeot405(
     }
     wsRows.push(row);
   }
-  const windshield = new THREE.Mesh(createLoftedSurface(wsRows), glassMat);
+  const windshield = new THREE.Mesh(createLoftedSurface(wsRows, true), glassMat);
   windshield.renderOrder = 5;
   bodyTiltGroup.add(windshield);
 
@@ -808,7 +837,7 @@ export function buildPeugeot405(
     }
     rwRows.push(row);
   }
-  const rearWindow = new THREE.Mesh(createLoftedSurface(rwRows), rearGlassMat);
+  const rearWindow = new THREE.Mesh(createLoftedSurface(rwRows, true), rearGlassMat);
   rearWindow.renderOrder = 5;
   bodyTiltGroup.add(rearWindow);
 
@@ -990,12 +1019,19 @@ export function buildPeugeot405(
   steeringCol.rotation.x = Math.PI / 2 - 0.32;
   bodyTiltGroup.add(steeringCol);
 
+  const steeringWheelTilt = new THREE.Group();
+  steeringWheelTilt.position.set(0.36, 0.785, 0.435);
+  steeringWheelTilt.rotation.x = -0.32;
+  bodyTiltGroup.add(steeringWheelTilt);
+
   const steeringWheel = new THREE.Group();
-  steeringWheel.position.set(0.36, 0.785, 0.435);
-  steeringWheel.rotation.x = -0.32;
-  bodyTiltGroup.add(steeringWheel);
+  steeringWheelTilt.add(steeringWheel);
 
   steeringWheel.add(new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.019, 12, 32), darkTrimMat));
+  const topStripe = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.04, 0.042), chromeMat);
+  topStripe.position.set(0, 0.17, 0);
+  steeringWheel.add(topStripe);
+
   const hornPad = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.072, 0.036, 16), darkTrimMat);
   hornPad.rotation.x = Math.PI / 2;
   steeringWheel.add(hornPad);
@@ -1131,68 +1167,81 @@ export function buildPeugeot405(
   }
 
   // =========================================================================
-  // 7. WHEELS, PEUGEOT 8-SLOT HUBCAPS & TIRES
+  // 7. WHEELS, PEUGEOT 3D 8-SLOT RIMS, BRAKE CALIPERS & RADIAL TIRES
   // =========================================================================
-  const hubcapTex = createHubcapTexture(anisotropy);
-  const hubcapMat = new THREE.MeshStandardMaterial({
-    map: hubcapTex,
-    color: 0xffffff,
-    roughness: 0.30,
-    metalness: 0.62,
+  const rimMat = new THREE.MeshStandardMaterial({
+    color: 0xcfd5dc,
+    roughness: 0.26,
+    metalness: 0.8,
+    envMapIntensity: 0.72,
   });
-  const tireMat = new THREE.MeshStandardMaterial({
-    color: 0x191b1e,
-    roughness: 0.84,
-    metalness: 0.05,
+  const wheelChromeMat = new THREE.MeshStandardMaterial({
+    color: 0xdce3ec,
+    roughness: 0.2,
+    metalness: 0.86,
+    envMapIntensity: 0.72,
   });
+  const tireMat = createTireMaterial(anisotropy);
+  const rotorMat = createRotorMaterial(anisotropy);
 
-  const buildWheelAssembly = (isLeft: boolean) => {
-    const steerGroup = new THREE.Group();
-    const spinGroup = new THREE.Group();
-    steerGroup.add(spinGroup);
-
-    const tireProfile = [
-      new THREE.Vector2(0.195, -0.095),
-      new THREE.Vector2(0.285, -0.098),
-      new THREE.Vector2(0.310, -0.082),
-      new THREE.Vector2(0.312, 0.0),
-      new THREE.Vector2(0.310, 0.082),
-      new THREE.Vector2(0.285, 0.098),
-      new THREE.Vector2(0.195, 0.095),
-    ];
-    const tireGeo = new THREE.LatheGeometry(tireProfile, 28);
-    tireGeo.rotateZ(Math.PI / 2);
-    const tireMesh = new THREE.Mesh(tireGeo, tireMat);
-    tireMesh.castShadow = true;
-    tireMesh.receiveShadow = true;
-    spinGroup.add(tireMesh);
-
-    const hubGeo = new THREE.CylinderGeometry(0.205, 0.205, 0.145, 24);
-    hubGeo.rotateZ(Math.PI / 2);
-    spinGroup.add(new THREE.Mesh(hubGeo, darkTrimMat));
-
-    const capFace = new THREE.Mesh(new THREE.CircleGeometry(0.205, 24), hubcapMat);
-    capFace.rotation.y = isLeft ? Math.PI / 2 : -Math.PI / 2;
-    capFace.position.x = isLeft ? 0.082 : -0.082;
-    spinGroup.add(capFace);
-
-    return { steerGroup, spinGroup };
-  };
-
-  const fl = buildWheelAssembly(true);
-  fl.steerGroup.position.set(0.745, 0.31, 1.34);
+  const fl = buildProWheelAssembly({
+    radius: 0.31,
+    width: 0.205,
+    rimStyle: 'classic_slot',
+    isLeft: true,
+    caliperColor: 0x475569,
+    tireMat,
+    rimMat,
+    rotorMat,
+    darkTrimMat,
+    chromeMat: wheelChromeMat,
+  });
+  fl.steerGroup.position.set(0.755, 0.31, 1.34);
   root.add(fl.steerGroup);
 
-  const fr = buildWheelAssembly(false);
-  fr.steerGroup.position.set(-0.745, 0.31, 1.34);
+  const fr = buildProWheelAssembly({
+    radius: 0.31,
+    width: 0.205,
+    rimStyle: 'classic_slot',
+    isLeft: false,
+    caliperColor: 0x475569,
+    tireMat,
+    rimMat,
+    rotorMat,
+    darkTrimMat,
+    chromeMat: wheelChromeMat,
+  });
+  fr.steerGroup.position.set(-0.755, 0.31, 1.34);
   root.add(fr.steerGroup);
 
-  const rl = buildWheelAssembly(true);
-  rl.steerGroup.position.set(0.745, 0.31, -1.32);
+  const rl = buildProWheelAssembly({
+    radius: 0.31,
+    width: 0.205,
+    rimStyle: 'classic_slot',
+    isLeft: true,
+    caliperColor: 0x475569,
+    tireMat,
+    rimMat,
+    rotorMat,
+    darkTrimMat,
+    chromeMat: wheelChromeMat,
+  });
+  rl.steerGroup.position.set(0.755, 0.31, -1.32);
   root.add(rl.steerGroup);
 
-  const rr = buildWheelAssembly(false);
-  rr.steerGroup.position.set(-0.745, 0.31, -1.32);
+  const rr = buildProWheelAssembly({
+    radius: 0.31,
+    width: 0.205,
+    rimStyle: 'classic_slot',
+    isLeft: false,
+    caliperColor: 0x475569,
+    tireMat,
+    rimMat,
+    rotorMat,
+    darkTrimMat,
+    chromeMat: wheelChromeMat,
+  });
+  rr.steerGroup.position.set(-0.755, 0.31, -1.32);
   root.add(rr.steerGroup);
 
   const wheelSpins = [fl.spinGroup, fr.spinGroup, rl.spinGroup, rr.spinGroup];
@@ -1234,7 +1283,7 @@ export function buildPeugeot405(
     setSteerAngle(angle: number) {
       fl.steerGroup.rotation.y = angle;
       fr.steerGroup.rotation.y = angle;
-      steeringWheel.rotation.z = -angle * 2.1;
+      steeringWheel.rotation.z = -angle * 1.65;
     },
     setWheelSpin(spin: number) {
       for (const ws of wheelSpins) {
@@ -1253,16 +1302,23 @@ export function buildPeugeot405(
       reversing = r;
       updateLightVisuals();
     },
-    setBodySpring(pitch: number, roll: number) {
+    setBodySpring(pitch: number, roll: number, heave = 0) {
       bodyTiltGroup.rotation.x = pitch;
       bodyTiltGroup.rotation.z = roll;
+      bodyTiltGroup.position.y = heave;
+    },
+    setWheelCompression(compress: [number, number, number, number]) {
+      fl.steerGroup.position.y = 0.31 + compress[0];
+      fr.steerGroup.position.y = 0.31 + compress[1];
+      rl.steerGroup.position.y = 0.31 + compress[2];
+      rr.steerGroup.position.y = 0.31 + compress[3];
     },
     applyCustomization(cust: VehicleCustomization) {
       bodyPaintMat.color.set(cust.paintColor);
-      bodyPaintMat.metalness = cust.metalness;
-      bodyPaintMat.roughness = cust.roughness;
-      bodyPaintMat.clearcoat = cust.clearcoat;
-      hubcapMat.color.set(cust.rimColor);
+      bodyPaintMat.metalness = THREE.MathUtils.clamp(cust.metalness, 0.14, 0.56);
+      bodyPaintMat.roughness = THREE.MathUtils.clamp(cust.roughness, 0.22, 0.72);
+      bodyPaintMat.clearcoat = THREE.MathUtils.clamp(cust.clearcoat, 0, 1) * 0.65;
+      rimMat.color.set(cust.rimColor);
     },
   };
 }

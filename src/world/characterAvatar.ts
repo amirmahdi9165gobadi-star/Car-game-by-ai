@@ -34,7 +34,10 @@ export function createCharacterAvatar(contactShadowTex: THREE.Texture, isSoftwar
   const jeansMat = new THREE.MeshStandardMaterial({ color: 0x263244, roughness: 0.84 });
   const shoeMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.65 });
 
-  // Torso (Capsule + chest collar)
+  const beltMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.45, metalness: 0.25 });
+  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.35 });
+
+  // Torso (Capsule + chest collar + belt)
   const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.34, 6, 12), jacketMat);
   torso.scale.set(1.12, 1.0, 0.72);
   torso.position.set(0, 1.12, 0);
@@ -45,7 +48,16 @@ export function createCharacterAvatar(contactShadowTex: THREE.Texture, isSoftwar
   teeInsert.position.set(0, 1.15, 0.08);
   bodyGroup.add(teeInsert);
 
-  // Head + Hair
+  const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.165, 0.055, 12), beltMat);
+  belt.scale.set(1.08, 1.0, 0.74);
+  belt.position.set(0, 0.88, 0);
+  bodyGroup.add(belt);
+
+  // Neck + Head + Hair + Facial features
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.068, 0.09, 10), skinMat);
+  neck.position.set(0, 1.42, 0);
+  bodyGroup.add(neck);
+
   const headPivot = new THREE.Group();
   headPivot.position.set(0, 1.54, 0);
   bodyGroup.add(headPivot);
@@ -61,6 +73,12 @@ export function createCharacterAvatar(contactShadowTex: THREE.Texture, isSoftwar
   hair.position.set(0, 0.02, -0.015);
   hair.rotation.x = -0.2;
   headPivot.add(hair);
+
+  for (const ex of [-0.042, 0.042]) {
+    const eye = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.016, 0.02), eyeMat);
+    eye.position.set(ex, 0.016, 0.112);
+    headPivot.add(eye);
+  }
 
   // Articulated Arms
   const makeArm = (side: -1 | 1) => {
@@ -125,7 +143,10 @@ export function createCharacterAvatar(contactShadowTex: THREE.Texture, isSoftwar
       armL.rotation.x = -swing * 0.8;
       armR.rotation.x = swing * 0.8;
 
-      bodyGroup.position.y = grounded ? Math.abs(Math.sin(stridePhase)) * (isMoving ? 0.045 : 0.0) : 0;
+      const idleBreath = !isMoving && grounded ? Math.sin(performance.now() * 0.0024) * 0.008 : 0;
+      bodyGroup.position.y = grounded
+        ? Math.abs(Math.sin(stridePhase)) * (isMoving ? 0.045 : 0.0) + idleBreath
+        : 0;
       bodyGroup.rotation.x = isSprinting && isMoving ? 0.14 : 0;
     },
     dispose() {

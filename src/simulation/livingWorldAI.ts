@@ -1,14 +1,19 @@
 import * as THREE from 'three';
+import type { SpatialAABB, SpatialHashGrid } from '../engine/spatialGrid';
 import type { LoadedVehicleAssets } from '../scene/vehicleLoader';
 import type { GraphicsQuality } from '../types/game';
 import { getTerrainHeight } from '../world/terrainMath';
+import type { PedestrianCollider, TrafficCollider } from './worldPhysics';
 
 export interface TrafficCarState {
   x: number;
   y: number;
   z: number;
+  vx: number;
+  vz: number;
   yaw: number;
   radius: number;
+  massKg: number;
   mesh: THREE.Group;
   wheels: THREE.Object3D[];
   loopIndex: number;
@@ -16,6 +21,12 @@ export interface TrafficCarState {
   cruiseSpeed: number;
   currentSpeed: number;
   wheelSpin: number;
+  knockVx: number;
+  knockVz: number;
+  knockYawVel: number;
+  stunnedTimer: number;
+  impactPitch: number;
+  impactRoll: number;
 }
 
 interface PedestrianState {
@@ -27,8 +38,18 @@ interface PedestrianState {
   loopIndex: number;
   wpIndex: number;
   root: THREE.Group;
-  legL: THREE.Mesh;
-  legR: THREE.Mesh;
+  bodyGroup: THREE.Group;
+  armL: THREE.Group;
+  armR: THREE.Group;
+  legL: THREE.Group;
+  legR: THREE.Group;
+  headPivot: THREE.Group;
+  knockVx: number;
+  knockVz: number;
+  knockedTimer: number;
+  fallPitch: number;
+  fallRoll: number;
+  pauseTimer: number;
 }
 
 // Multi-district traffic loops (right-hand lanes!)
@@ -65,57 +86,122 @@ const GRAND_HIGHWAY_LOOP: [number, number][] = [
   [326, 200],
 ];
 
-const LOOPS = [INNER_BOULEVARD_LOOP, DOWNTOWN_AVENUE_LOOP, GRAND_HIGHWAY_LOOP];
+// Urmia Mafi Neighborhood Loop (Resalat Blvd -> Saheli St -> Mafi St -> Dastgheib Blvd)
+const MAFI_URMIA_LOOP: [number, number][] = [
+  [179, -236],
+  [284, -236],
+  [284, -148],
+  [239, -144],
+  [179, -144],
+  [179, -76],
+  [284, -76],
+  [284, -133],
+  [231, -136],
+  [171, -136],
+  [171, -236],
+];
+
+const LOOPS = [INNER_BOULEVARD_LOOP, DOWNTOWN_AVENUE_LOOP, GRAND_HIGHWAY_LOOP, MAFI_URMIA_LOOP];
 
 const SIDEWALK_LOOPS: [number, number][][] = [
-  // Central City Park Plaza walkers
+  // Central City Park Plaza walkers (inside clear walkways)
   [
-    [19, -25],
-    [43, -25],
-    [43, -41],
-    [19, -41],
+    [24, -27],
+    [38, -27],
+    [38, -39],
+    [24, -39],
   ],
   // Commercial Blvd sidewalk strollers
   [
-    [-46, -24],
-    [46, -24],
+    [-46, -24.5],
+    [46, -24.5],
     [46, -64],
     [-46, -64],
   ],
   // Courtyard / Residential street walkers
   [
-    [-45, -9],
-    [-12, -9],
-    [-12, 8],
-    [-45, 8],
+    [-44, -9.5],
+    [-11, -9.5],
+    [-11, 5.5],
+    [-44, 5.5],
+  ],
+  // Boosetan Niayesh & Mafi St Walkers
+  [
+    [253, -95],
+    [271, -95],
+    [271, -118],
+    [253, -118],
+  ],
+  // Downtown Promenade Walkers
+  [
+    [-55, -130],
+    [55, -130],
+    [55, -148],
+    [-55, -148],
   ],
 ];
+
+const _pedScratch: SpatialAABB[] = [];
+
+function resolvePointOutOfGrid(
+  x: number,
+  z: number,
+  radius: number,
+  grid?: SpatialHashGrid
+): { x: number; z: number } {
+  if (!grid) return { x, z };
+  const near = grid.queryRadius(x, z, radius + 3.0, _pedScratch);
+  let rx = x;
+  let rz = z;
+  for (let i = 0; i < near.length; i++) {
+    const b = near[i];
+    const cx = Math.max(b.minX, Math.min(rx, b.maxX));
+    const cz = Math.max(b.minZ, Math.min(rz, b.maxZ));
+    const dx = rx - cx;
+    const dz = rz - cz;
+    const dSq = dx * dx + dz * dz;
+    if (dSq >= radius * radius) continue;
+    const d = Math.sqrt(dSq);
+    if (d > 1e-4) {
+      const push = radius - d;
+      rx += (dx / d) * push;
+      rz += (dz / d) * push;
+    } else {
+      rx += radius;
+    }
+  }
+  return { x: rx, z: rz };
+}
 
 export class LivingWorldAIManager {
   public readonly root = new THREE.Group();
   private cars: TrafficCarState[] = [];
   private pedestrians: PedestrianState[] = [];
-  private activeCarLimit = 14;
-  private activePedLimit = 10;
+  private activeCarLimit = 18;
+  private activePedLimit = 18;
 
   constructor(assets: LoadedVehicleAssets, isSoftwareGl: boolean) {
     this.root.name = 'living-world-ai';
 
-    const spawnConfigs: { templateIdx: number; loopIdx: number; wpIdx: number; speed: number }[] = [
-      { templateIdx: 2, loopIdx: 0, wpIdx: 0, speed: 9.5 }, // Taxi
-      { templateIdx: 0, loopIdx: 0, wpIdx: 2, speed: 10.2 }, // Sedan
-      { templateIdx: 3, loopIdx: 0, wpIdx: 4, speed: 11.4 }, // Police
-      { templateIdx: 4, loopIdx: 0, wpIdx: 6, speed: 9.2 }, // SUV
-      { templateIdx: 1, loopIdx: 1, wpIdx: 0, speed: 13.5 }, // Sports Sedan
-      { templateIdx: 0, loopIdx: 1, wpIdx: 2, speed: 12.2 },
-      { templateIdx: 2, loopIdx: 1, wpIdx: 4, speed: 12.0 },
-      { templateIdx: 4, loopIdx: 1, wpIdx: 6, speed: 11.8 },
-      { templateIdx: 1, loopIdx: 2, wpIdx: 0, speed: 21.0 }, // Grand Highway Sports
-      { templateIdx: 0, loopIdx: 2, wpIdx: 1, speed: 18.5 },
-      { templateIdx: 4, loopIdx: 2, wpIdx: 2, speed: 17.5 },
-      { templateIdx: 2, loopIdx: 2, wpIdx: 4, speed: 18.2 },
-      { templateIdx: 3, loopIdx: 2, wpIdx: 5, speed: 22.0 }, // Highway Police
-      { templateIdx: 0, loopIdx: 2, wpIdx: 7, speed: 19.0 },
+    const spawnConfigs: { templateIdx: number; loopIdx: number; wpIdx: number; speed: number; mass: number }[] = [
+      { templateIdx: 2, loopIdx: 0, wpIdx: 0, speed: 9.5, mass: 1580 }, // Inner Taxi
+      { templateIdx: 0, loopIdx: 0, wpIdx: 2, speed: 10.2, mass: 1180 }, // Inner Sedan
+      { templateIdx: 2, loopIdx: 3, wpIdx: 3, speed: 10.4, mass: 1580 }, // Mafi Taxi (Mafi St)
+      { templateIdx: 0, loopIdx: 3, wpIdx: 8, speed: 11.2, mass: 1180 }, // Mafi Sedan (Saheli -> Mafi)
+      { templateIdx: 3, loopIdx: 0, wpIdx: 4, speed: 11.4, mass: 1750 }, // Inner Police
+      { templateIdx: 4, loopIdx: 0, wpIdx: 6, speed: 9.2, mass: 2150 }, // Inner SUV
+      { templateIdx: 4, loopIdx: 3, wpIdx: 0, speed: 10.0, mass: 2150 }, // Mafi SUV
+      { templateIdx: 1, loopIdx: 1, wpIdx: 0, speed: 13.5, mass: 1420 }, // Downtown Sports Sedan
+      { templateIdx: 0, loopIdx: 1, wpIdx: 2, speed: 12.2, mass: 1180 },
+      { templateIdx: 3, loopIdx: 3, wpIdx: 6, speed: 11.8, mass: 1750 }, // Mafi Police Patrol
+      { templateIdx: 2, loopIdx: 1, wpIdx: 4, speed: 12.0, mass: 1580 },
+      { templateIdx: 4, loopIdx: 1, wpIdx: 6, speed: 11.8, mass: 2150 },
+      { templateIdx: 1, loopIdx: 2, wpIdx: 0, speed: 21.0, mass: 1420 }, // Grand Highway Sports
+      { templateIdx: 0, loopIdx: 2, wpIdx: 1, speed: 18.5, mass: 1180 },
+      { templateIdx: 4, loopIdx: 2, wpIdx: 2, speed: 17.5, mass: 2150 },
+      { templateIdx: 2, loopIdx: 2, wpIdx: 4, speed: 18.2, mass: 1580 },
+      { templateIdx: 3, loopIdx: 2, wpIdx: 5, speed: 22.0, mass: 1750 }, // Highway Police
+      { templateIdx: 0, loopIdx: 2, wpIdx: 7, speed: 19.0, mass: 1180 },
     ];
 
     for (const cfg of spawnConfigs) {
@@ -157,8 +243,11 @@ export class LivingWorldAIManager {
         x: sx,
         y: sy,
         z: sz,
+        vx: Math.sin(yaw) * cfg.speed,
+        vz: Math.cos(yaw) * cfg.speed,
         yaw,
-        radius: 1.6,
+        radius: 1.55,
+        massKg: cfg.mass,
         mesh: wrapper,
         wheels,
         loopIndex: cfg.loopIdx,
@@ -166,18 +255,50 @@ export class LivingWorldAIManager {
         cruiseSpeed: cfg.speed,
         currentSpeed: cfg.speed,
         wheelSpin: 0,
+        knockVx: 0,
+        knockVz: 0,
+        knockYawVel: 0,
+        stunnedTimer: 0,
+        impactPitch: 0,
+        impactRoll: 0,
       });
     }
 
-    // Build Lightweight Articulated Pedestrians
-    const shirtPalette = [0x3b82f6, 0xef4444, 0x10b981, 0xf59e0b, 0x8b5cf6, 0xec4899, 0x64748b];
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xd9a882, roughness: 0.78 });
-    const pantMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.88 });
-    const torsoGeo = new THREE.CapsuleGeometry(0.16, 0.34, 4, 8);
-    const headGeo = new THREE.SphereGeometry(0.115, 10, 8);
-    const legGeo = new THREE.CapsuleGeometry(0.06, 0.48, 4, 6);
+    // Build Articulated Realistic Human Pedestrians (shared geometries, per-person wardrobe & hip/shoulder joints)
+    const jacketPalette = [0x2b4c7e, 0x7c2d12, 0x1e4620, 0x4b5563, 0x3b2f4a, 0x9a3412, 0x334155, 0x57534e];
+    const pantPalette = [0x1e293b, 0x292524, 0x172554, 0x374151];
+    const hairPalette = [0x1a1512, 0x362419, 0x4a3728, 0x27272a];
+    const skinPalette = [0xdba983, 0xc99672, 0xe4b896];
 
-    for (let i = 0; i < 10; i++) {
+    const torsoGeo = new THREE.CapsuleGeometry(0.165, 0.34, 5, 10);
+    const shirtFrontGeo = new THREE.CylinderGeometry(0.1, 0.11, 0.32, 8);
+    const beltGeo = new THREE.CylinderGeometry(0.155, 0.155, 0.055, 10);
+    const neckGeo = new THREE.CylinderGeometry(0.055, 0.065, 0.09, 8);
+    const headGeo = new THREE.SphereGeometry(0.118, 12, 10);
+    const hairGeo = new THREE.SphereGeometry(0.126, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.62);
+    const eyeGeo = new THREE.BoxGeometry(0.022, 0.016, 0.02);
+    const armSleeveGeo = new THREE.CapsuleGeometry(0.048, 0.32, 4, 8);
+    const handGeo = new THREE.SphereGeometry(0.044, 7, 7);
+    const legGeo = new THREE.CapsuleGeometry(0.064, 0.50, 4, 8);
+    const shoeGeo = new THREE.CapsuleGeometry(0.052, 0.11, 4, 7);
+    const shadowGeo = new THREE.CircleGeometry(0.36, 12);
+
+    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.4 });
+    const shoeMat = new THREE.MeshStandardMaterial({ color: 0x27272a, roughness: 0.72 });
+    const beltMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.5, metalness: 0.2 });
+    const shadowMat = new THREE.MeshBasicMaterial({
+      color: 0x05080c,
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+    });
+
+    const skinMats = skinPalette.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.74 }));
+    const hairMats = hairPalette.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.88 }));
+    const pantMats = pantPalette.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.86 }));
+    const teeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.85 });
+
+    for (let i = 0; i < 18; i++) {
       const loopIdx = i % SIDEWALK_LOOPS.length;
       const loop = SIDEWALK_LOOPS[loopIdx];
       const wpIdx = i % loop.length;
@@ -186,48 +307,133 @@ export class LivingWorldAIManager {
       const yaw = Math.atan2(nx - px, nz - pz);
 
       const g = new THREE.Group();
-      const shirtMat = new THREE.MeshStandardMaterial({
-        color: shirtPalette[i % shirtPalette.length],
-        roughness: 0.82,
+      const bodyGroup = new THREE.Group();
+      g.add(bodyGroup);
+
+      const jacketMat = new THREE.MeshStandardMaterial({
+        color: jacketPalette[i % jacketPalette.length],
+        roughness: 0.8,
       });
-      const torso = new THREE.Mesh(torsoGeo, shirtMat);
+      const skinMat = skinMats[i % skinMats.length];
+      const hairMat = hairMats[i % hairMats.length];
+      const pantMat = pantMats[i % pantMats.length];
+
+      // Torso + undershirt + belt
+      const torso = new THREE.Mesh(torsoGeo, jacketMat);
+      torso.scale.set(1.08, 1.0, 0.7);
       torso.position.y = 1.1;
       torso.castShadow = !isSoftwareGl;
-      g.add(torso);
+      bodyGroup.add(torso);
+
+      const shirtFront = new THREE.Mesh(shirtFrontGeo, teeMat);
+      shirtFront.position.set(0, 1.12, 0.075);
+      bodyGroup.add(shirtFront);
+
+      const belt = new THREE.Mesh(beltGeo, beltMat);
+      belt.scale.set(1.05, 1.0, 0.74);
+      belt.position.set(0, 0.87, 0);
+      bodyGroup.add(belt);
+
+      // Neck + Head + Hair + Eyes
+      const neck = new THREE.Mesh(neckGeo, skinMat);
+      neck.position.set(0, 1.39, 0);
+      bodyGroup.add(neck);
+
+      const headPivot = new THREE.Group();
+      headPivot.position.set(0, 1.51, 0);
+      bodyGroup.add(headPivot);
 
       const head = new THREE.Mesh(headGeo, skinMat);
-      head.position.y = 1.5;
-      g.add(head);
+      head.castShadow = !isSoftwareGl;
+      headPivot.add(head);
 
-      const legL = new THREE.Mesh(legGeo, pantMat);
-      legL.position.set(0.08, 0.45, 0);
-      const legR = new THREE.Mesh(legGeo, pantMat);
-      legR.position.set(-0.08, 0.45, 0);
-      g.add(legL, legR);
+      const hair = new THREE.Mesh(hairGeo, hairMat);
+      hair.position.set(0, 0.018, -0.014);
+      hair.rotation.x = -0.22;
+      headPivot.add(hair);
 
-      g.position.set(px + (i % 3) * 0.7, getTerrainHeight(px, pz), pz);
+      for (const ex of [-0.04, 0.04]) {
+        const eye = new THREE.Mesh(eyeGeo, eyeMat);
+        eye.position.set(ex, 0.015, 0.105);
+        headPivot.add(eye);
+      }
+
+      // Shoulder-pivoted Arms & Hands
+      const makeArm = (side: -1 | 1) => {
+        const pivot = new THREE.Group();
+        pivot.position.set(side * 0.225, 1.30, 0);
+        const sleeve = new THREE.Mesh(armSleeveGeo, jacketMat);
+        sleeve.position.y = -0.19;
+        sleeve.castShadow = !isSoftwareGl;
+        pivot.add(sleeve);
+        const hand = new THREE.Mesh(handGeo, skinMat);
+        hand.position.y = -0.41;
+        pivot.add(hand);
+        bodyGroup.add(pivot);
+        return pivot;
+      };
+      const armL = makeArm(1);
+      const armR = makeArm(-1);
+
+      // Hip-pivoted Legs & Sneakers (clean hip hinge prevents knee-float!)
+      const makeLeg = (side: -1 | 1) => {
+        const pivot = new THREE.Group();
+        pivot.position.set(side * 0.095, 0.81, 0);
+        const leg = new THREE.Mesh(legGeo, pantMat);
+        leg.position.y = -0.34;
+        leg.castShadow = !isSoftwareGl;
+        pivot.add(leg);
+        const shoe = new THREE.Mesh(shoeGeo, shoeMat);
+        shoe.rotation.x = Math.PI / 2;
+        shoe.position.set(0, -0.74, 0.045);
+        pivot.add(shoe);
+        bodyGroup.add(pivot);
+        return pivot;
+      };
+      const legL = makeLeg(1);
+      const legR = makeLeg(-1);
+
+      // Ground contact shadow
+      const shadow = new THREE.Mesh(shadowGeo, shadowMat);
+      shadow.rotation.x = -Math.PI / 2;
+      shadow.position.y = 0.025;
+      g.add(shadow);
+
+      const spawnX = px + ((i % 3) - 1) * 0.65;
+      const spawnZ = pz + (((i >> 1) % 3) - 1) * 0.45;
+      g.position.set(spawnX, getTerrainHeight(spawnX, spawnZ), spawnZ);
       g.rotation.y = yaw;
       this.root.add(g);
 
       this.pedestrians.push({
-        x: g.position.x,
-        z: g.position.z,
+        x: spawnX,
+        z: spawnZ,
         yaw,
-        speed: 1.35 + (i % 3) * 0.2,
+        speed: 1.25 + (i % 4) * 0.16,
         walkPhase: i * 1.1,
         loopIndex: loopIdx,
         wpIndex: (wpIdx + 1) % loop.length,
         root: g,
+        bodyGroup,
+        armL,
+        armR,
         legL,
         legR,
+        headPivot,
+        knockVx: 0,
+        knockVz: 0,
+        knockedTimer: 0,
+        fallPitch: 0,
+        fallRoll: 0,
+        pauseTimer: 0,
       });
     }
   }
 
   public setQuality(quality: GraphicsQuality): void {
     this.activeCarLimit =
-      quality === 'low' ? 6 : quality === 'medium' ? 10 : quality === 'high' ? 12 : this.cars.length;
-    this.activePedLimit = quality === 'low' ? 4 : quality === 'medium' ? 7 : this.pedestrians.length;
+      quality === 'low' ? 8 : quality === 'medium' ? 10 : quality === 'high' ? 12 : 16;
+    this.activePedLimit = quality === 'low' ? 8 : quality === 'medium' ? 12 : this.pedestrians.length;
     this.cars.forEach((c, idx) => {
       c.mesh.visible = idx < this.activeCarLimit;
     });
@@ -236,122 +442,223 @@ export class LivingWorldAIManager {
     });
   }
 
-  public step(dt: number, playerX: number, playerZ: number, playerSpeed = 0): void {
-    // 1. Update AI Traffic Vehicles
+  public step(
+    dt: number,
+    playerX: number,
+    playerZ: number,
+    playerSpeed = 0,
+    colliderGrid?: SpatialHashGrid
+  ): void {
+    // 1. Update AI Traffic Vehicles (with real collision impulse recovery!)
     for (let i = 0; i < this.activeCarLimit && i < this.cars.length; i++) {
       const car = this.cars[i];
       const loop = LOOPS[car.loopIndex];
       const target = loop[car.waypointIndex];
 
-      const dx = target[0] - car.x;
-      const dz = target[1] - car.z;
-      const dist = Math.hypot(dx, dz);
+      if (car.stunnedTimer > 0) {
+        car.stunnedTimer = Math.max(0, car.stunnedTimer - dt);
+        car.yaw += car.knockYawVel * dt;
+        car.knockYawVel *= Math.exp(-5.0 * dt);
+        car.x += car.knockVx * dt;
+        car.z += car.knockVz * dt;
+        car.knockVx *= Math.exp(-4.0 * dt);
+        car.knockVz *= Math.exp(-4.0 * dt);
+        car.currentSpeed *= Math.exp(-6.0 * dt);
+        const resolved = resolvePointOutOfGrid(car.x, car.z, car.radius, colliderGrid);
+        car.x = resolved.x;
+        car.z = resolved.z;
+      } else {
+        const dx = target[0] - car.x;
+        const dz = target[1] - car.z;
+        const dist = Math.hypot(dx, dz);
 
-      if (dist < 5.0) {
-        car.waypointIndex = (car.waypointIndex + 1) % loop.length;
+        if (dist < 5.0) {
+          car.waypointIndex = (car.waypointIndex + 1) % loop.length;
+        }
+
+        const desiredYaw = Math.atan2(dx, dz);
+        let yawDiff = desiredYaw - car.yaw;
+        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+        car.yaw += yawDiff * Math.min(1, dt * 4.2);
+
+        const fwdX = Math.sin(car.yaw);
+        const fwdZ = Math.cos(car.yaw);
+
+        let blocked = false;
+        const pDx = playerX - car.x;
+        const pDz = playerZ - car.z;
+        const pAhead = pDx * fwdX + pDz * fwdZ;
+        const pLat = Math.abs(pDx * fwdZ - pDz * fwdX);
+        if (pAhead > 0 && pAhead < 10.5 && pLat < 2.8) blocked = true;
+
+        if (!blocked) {
+          for (let j = 0; j < this.activeCarLimit && j < this.cars.length; j++) {
+            if (i === j) continue;
+            const other = this.cars[j];
+            const oDx = other.x - car.x;
+            const oDz = other.z - car.z;
+            const oAhead = oDx * fwdX + oDz * fwdZ;
+            const oLat = Math.abs(oDx * fwdZ - oDz * fwdX);
+            if (oAhead > 0 && oAhead < 9.5 && oLat < 2.4) {
+              blocked = true;
+              break;
+            }
+          }
+        }
+
+        const targetSpeed = blocked ? 0 : car.cruiseSpeed;
+        const accelRate = blocked ? 14.0 : 4.5;
+        car.currentSpeed += (targetSpeed - car.currentSpeed) * Math.min(1, dt * accelRate);
+
+        car.x += fwdX * car.currentSpeed * dt;
+        car.z += fwdZ * car.currentSpeed * dt;
       }
-
-      const desiredYaw = Math.atan2(dx, dz);
-      let yawDiff = desiredYaw - car.yaw;
-      while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
-      while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-      car.yaw += yawDiff * Math.min(1, dt * 4.2);
 
       const fwdX = Math.sin(car.yaw);
       const fwdZ = Math.cos(car.yaw);
+      car.vx = fwdX * car.currentSpeed + car.knockVx;
+      car.vz = fwdZ * car.currentSpeed + car.knockVz;
 
-      let blocked = false;
-      const pDx = playerX - car.x;
-      const pDz = playerZ - car.z;
-      const pAhead = pDx * fwdX + pDz * fwdZ;
-      const pLat = Math.abs(pDx * fwdZ - pDz * fwdX);
-      if (pAhead > 0 && pAhead < 10.5 && pLat < 2.8) blocked = true;
+      car.impactPitch *= Math.exp(-8.0 * dt);
+      car.impactRoll *= Math.exp(-8.0 * dt);
 
-      if (!blocked) {
-        for (let j = 0; j < this.activeCarLimit && j < this.cars.length; j++) {
-          if (i === j) continue;
-          const other = this.cars[j];
-          const oDx = other.x - car.x;
-          const oDz = other.z - car.z;
-          const oAhead = oDx * fwdX + oDz * fwdZ;
-          const oLat = Math.abs(oDx * fwdZ - oDz * fwdX);
-          if (oAhead > 0 && oAhead < 9.5 && oLat < 2.4) {
-            blocked = true;
-            break;
-          }
-        }
-      }
-
-      const targetSpeed = blocked ? 0 : car.cruiseSpeed;
-      const accelRate = blocked ? 14.0 : 4.5;
-      car.currentSpeed += (targetSpeed - car.currentSpeed) * Math.min(1, dt * accelRate);
-
-      car.x += fwdX * car.currentSpeed * dt;
-      car.z += fwdZ * car.currentSpeed * dt;
       const distSq = (car.x - playerX) * (car.x - playerX) + (car.z - playerZ) * (car.z - playerZ);
-      const isVisible = distSq < 260 * 260;
+      const isVisible = distSq < 185 * 185;
       car.mesh.visible = isVisible;
       if (isVisible) {
         car.y = getTerrainHeight(car.x, car.z);
         car.wheelSpin += (car.currentSpeed / 0.34) * dt;
         car.mesh.position.set(car.x, car.y, car.z);
-        car.mesh.rotation.y = car.yaw;
+        car.mesh.rotation.set(car.impactPitch, car.yaw, car.impactRoll);
         for (const w of car.wheels) w.rotation.x = car.wheelSpin;
       } else {
         car.y = 0;
       }
     }
 
-    // 2. Update Sidewalk Pedestrians (distance-throttled near player camera)
+    // 2. Update Articulated Pedestrians (walk, dodge, avoid trees/buildings, stumble on impact!)
     for (let i = 0; i < this.activePedLimit && i < this.pedestrians.length; i++) {
       const p = this.pedestrians[i];
       const distPlayer = Math.hypot(playerX - p.x, playerZ - p.z);
-      const fleeing = distPlayer < 9.0 && Math.abs(playerSpeed) > 6.5;
 
-      if (fleeing) {
-        // React and sprint perpendicularly away from speeding car
-        const awayYaw = Math.atan2(p.x - playerX, p.z - playerZ);
-        p.yaw = awayYaw;
-        const fleeSpeed = 4.2;
-        p.x += Math.sin(p.yaw) * fleeSpeed * dt;
-        p.z += Math.cos(p.yaw) * fleeSpeed * dt;
-        p.walkPhase += fleeSpeed * dt * 3.4;
+      if (p.knockedTimer > 0) {
+        p.knockedTimer = Math.max(0, p.knockedTimer - dt);
+        p.x += p.knockVx * dt;
+        p.z += p.knockVz * dt;
+        p.knockVx *= Math.exp(-5.6 * dt);
+        p.knockVz *= Math.exp(-5.6 * dt);
+        const stumblePhase = (1 - Math.min(1, p.knockedTimer / 1.1)) * Math.PI;
+        p.fallPitch = Math.sin(stumblePhase) * 0.85;
+        p.fallRoll = Math.sin(stumblePhase * 1.3) * 0.32;
+        p.walkPhase += dt * 9.0;
       } else {
-        const loop = SIDEWALK_LOOPS[p.loopIndex];
-        const target = loop[p.wpIndex];
-        const dx = target[0] - p.x;
-        const dz = target[1] - p.z;
-        if (Math.hypot(dx, dz) < 1.2) {
-          p.wpIndex = (p.wpIndex + 1) % loop.length;
+        p.fallPitch *= Math.exp(-8.0 * dt);
+        p.fallRoll *= Math.exp(-8.0 * dt);
+
+        const fleeing = distPlayer < 9.5 && Math.abs(playerSpeed) > 5.0;
+        if (fleeing) {
+          const awayYaw = Math.atan2(p.x - playerX, p.z - playerZ);
+          p.yaw = awayYaw;
+          const fleeSpeed = 4.4;
+          p.x += Math.sin(p.yaw) * fleeSpeed * dt;
+          p.z += Math.cos(p.yaw) * fleeSpeed * dt;
+          p.walkPhase += fleeSpeed * dt * 3.4;
+        } else if (p.pauseTimer > 0) {
+          p.pauseTimer = Math.max(0, p.pauseTimer - dt);
+        } else {
+          const loop = SIDEWALK_LOOPS[p.loopIndex];
+          const target = loop[p.wpIndex];
+          const dx = target[0] - p.x;
+          const dz = target[1] - p.z;
+          if (Math.hypot(dx, dz) < 1.2) {
+            p.wpIndex = (p.wpIndex + 1) % loop.length;
+            if ((i + p.wpIndex) % 3 === 0) p.pauseTimer = 0.7;
+          }
+          const desiredYaw = Math.atan2(dx, dz);
+          let diff = desiredYaw - p.yaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          p.yaw += diff * Math.min(1, dt * 5.2);
+          p.x += Math.sin(p.yaw) * p.speed * dt;
+          p.z += Math.cos(p.yaw) * p.speed * dt;
+          p.walkPhase += p.speed * dt * 3.2;
         }
-        const desiredYaw = Math.atan2(dx, dz);
-        let diff = desiredYaw - p.yaw;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        p.yaw += diff * Math.min(1, dt * 5.0);
-        p.x += Math.sin(p.yaw) * p.speed * dt;
-        p.z += Math.cos(p.yaw) * p.speed * dt;
-        p.walkPhase += p.speed * dt * 3.2;
       }
 
-      const pedVisible = distPlayer < 160;
+      // Keep pedestrians cleanly outside tree trunks & building walls
+      if (distPlayer < 120) {
+        const res = resolvePointOutOfGrid(p.x, p.z, 0.32, colliderGrid);
+        p.x = res.x;
+        p.z = res.z;
+      }
+
+      const pedVisible = distPlayer < 165;
       p.root.visible = pedVisible;
       if (pedVisible) {
         const py = getTerrainHeight(p.x, p.z);
         p.root.position.set(p.x, py, p.z);
         p.root.rotation.y = p.yaw;
-        const swing = Math.sin(p.walkPhase) * (fleeing ? 0.85 : 0.48);
+
+        const isKnocked = p.knockedTimer > 0;
+        const isPaused = !isKnocked && p.pauseTimer > 0;
+        const amp = isKnocked ? 0.95 : isPaused ? 0.04 : distPlayer < 9.5 && Math.abs(playerSpeed) > 5.0 ? 0.85 : 0.52;
+        const swing = Math.sin(p.walkPhase) * amp;
+
         p.legL.rotation.x = swing;
         p.legR.rotation.x = -swing;
+        p.armL.rotation.x = isKnocked ? -1.4 : -swing * 0.78;
+        p.armR.rotation.x = isKnocked ? -1.1 : swing * 0.78;
+        p.bodyGroup.position.y = isPaused || isKnocked ? 0 : Math.abs(Math.sin(p.walkPhase)) * 0.036;
+        p.bodyGroup.rotation.x = p.fallPitch;
+        p.bodyGroup.rotation.z = p.fallRoll;
+        p.headPivot.rotation.y = isPaused ? Math.sin(p.pauseTimer * 3.5) * 0.35 : 0;
       }
     }
   }
 
-  public getActiveTraffic(): { x: number; z: number; yaw: number; radius: number }[] {
-    const res: { x: number; z: number; yaw: number; radius: number }[] = [];
+  public getActiveTraffic(): TrafficCollider[] {
+    const res: TrafficCollider[] = [];
     for (let i = 0; i < this.activeCarLimit && i < this.cars.length; i++) {
       const c = this.cars[i];
-      res.push({ x: c.x, z: c.z, yaw: c.yaw, radius: c.radius });
+      res.push({
+        id: i,
+        x: c.x,
+        z: c.z,
+        yaw: c.yaw,
+        radius: c.radius,
+        massKg: c.massKg,
+        vx: c.vx,
+        vz: c.vz,
+        onImpact: (ivx, ivz, spinImp) => {
+          c.knockVx += ivx;
+          c.knockVz += ivz;
+          c.knockYawVel = Math.max(-4.5, Math.min(4.5, c.knockYawVel + spinImp));
+          c.stunnedTimer = Math.max(c.stunnedTimer, 1.45);
+          c.impactPitch = Math.max(-0.08, Math.min(0.08, (ivz * Math.cos(c.yaw) + ivx * Math.sin(c.yaw)) * 0.008));
+          c.impactRoll = Math.max(-0.1, Math.min(0.1, (ivx * Math.cos(c.yaw) - ivz * Math.sin(c.yaw)) * 0.01));
+        },
+      });
+    }
+    return res;
+  }
+
+  public getActivePedestrians(): PedestrianCollider[] {
+    const res: PedestrianCollider[] = [];
+    for (let i = 0; i < this.activePedLimit && i < this.pedestrians.length; i++) {
+      const p = this.pedestrians[i];
+      res.push({
+        x: p.x,
+        z: p.z,
+        radius: 0.32,
+        onImpact: (ivx, ivz, severity) => {
+          p.knockVx = ivx;
+          p.knockVz = ivz;
+          p.knockedTimer = Math.max(p.knockedTimer, 0.55 + severity * 0.9);
+          p.x += ivx * 0.04;
+          p.z += ivz * 0.04;
+        },
+      });
     }
     return res;
   }
