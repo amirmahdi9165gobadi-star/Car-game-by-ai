@@ -1,0 +1,6 @@
+{
+  "name": "Peugeot 405 — 3D Courtyard",
+  "description": "Interactive 3D courtyard environment with a full-detail Peugeot 405 interior and exterior, free walking, and driving.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
