@@ -1,56 +1,90 @@
 # PROJECT TITAN — Open-World 3D Driving Game State & Architecture
 
 ## Overview
-Project Titan transforms the courtyard Peugeot 405 driving experience into a modular **1400m × 1400m interconnected 3D open-world driving simulator**, preserving the original residential courtyard at `(0, 0)` while expanding seamlessly across 15 distinct regions, 9 drivable vehicles, 4-wheel terrain-adaptive suspension physics, Rapier3D dynamic props, living AI traffic and pedestrians, full career progression, and responsive desktop/mobile/gamepad controls.
+Project Titan is a modular **1440m × 1440m interconnected 3D open-world driving simulator** built with React 19, Vite, Tailwind CSS v4, Three.js (`^0.187.0`), and `@dimforge/rapier3d-compat` (`^0.21.0`). It preserves the residential courtyard at `(0, 0)` while spanning **16 named regions** (including the Mafi neighborhood of Urmia and Shahar Chay riverfront), **36 drivable vehicles**, **48 `.glb` assets** (~46 MB total under `public/models/`), Pacejka-inspired 4-wheel suspension physics with ABS & Traction Control, dynamic Rapier3D props, tiered-LOD AI traffic and pedestrians, career progression, and full desktop/mobile/gamepad support.
+
+- **Production Domain**: `https://car.t-site.ir` (`CNAME` + `.github/workflows/deploy.yml` intact and preserved).
+- **Repository Status in Sandbox**: This workspace snapshot contains no `.git/` directory or remote write credentials; changes cannot be pushed directly from the container shell and must be synced to GitHub using the AI Studio GitHub action.
 
 ---
 
 ## Completed Architecture & Modules
 
-### Core Engine & Input (`src/engine/`)
-- **`src/engine/GameEngine.ts`**: Decoupled Three.js engine managing `WebGLRenderer`, software WebGL fallback detection (`detectSoftwareWebGL` + `fenceSync` `afterDraw`), optional GPU `EffectComposer` / `UnrealBloomPass` / `OutputPass`, fixed `1/60s` physics accumulator (up to 4 substeps/frame), 7 camera modes (`chase`, `close`, `hood`, `cockpit`, `cinematic`, `orbit`, `free`) with trauma shake, speed FOV kick, and building raycast occlusion pull-in, instant camera snapping on fast travel/missions, multi-vehicle rig pool, gas/garage auto-service stations, and 20Hz diffed HUD snapshots.
-- **`src/engine/inputManager.ts`**: Unified input pipeline merging Keyboard (`WASD`/Arrows, `F`, `C`, `E`, `G`, `L`, `T`, `H`, `M`, `Q`/`E`, `Space`, `Shift`, `P`/`Esc`), Pointer mouse/touch look + wheel zoom, Virtual Touch buttons + Analog Joystick, and HTML5 Gamepad API polling.
-- **`src/engine/saveSystem.ts`**: Persistent `localStorage` progression saving credits, owned vehicles, per-vehicle customization & 5-part 3-level upgrades, discovered regions, best mission times, distance driven, achievements, and graphics/audio/gearbox settings.
-- **`src/engine/spatialGrid.ts`**: `SpatialHashGrid` for O(1) broad-phase AABB collision queries against courtyard walls, city buildings, and world barriers.
+### Core Engine & Settings (`src/engine/`, `src/types/`)
+- **`src/types/game.ts`**: Defines all **36 vehicles** (`VEHICLE_ORDER` / `VEHICLE_SPECS`), **16 regions**, granular **`GraphicsQuality` (`low` / `medium` / `high` / `ultra` / `custom`)**, **`GraphicsSettings`** (11 individually tunable settings: shadow quality, texture/resolution scale, view distance, ambient occlusion, anti-aliasing*, reflection quality, post-processing, vegetation density, traffic density, NPC density, physics quality), `GRAPHICS_PRESET_CONFIGS`, and `PerfTelemetry`.
+- **`src/engine/GameEngine.ts`**: Decoupled Three.js engine with software-WebGL fallback (`detectSoftwareWebGL` + `fenceSync` `afterDraw`), optional GPU `EffectComposer`/`UnrealBloomPass`/`OutputPass`, fixed `1/60s` physics accumulator scaled by `physicsQuality` (`balanced`: 3, `high`: 4, `ultra`: 5 max substeps), dynamic `applyGraphicsSettings(...)` (shadow map resizing, pixel ratio, fog/far clip, `environmentIntensity`, density hooks), 7 camera modes, rolling 2Hz FPS/frame-time/draw-call/chunk/heap telemetry (`showFps`, strictly OFF by default), and `scene.environment` disposal cleanup.
+- **`src/engine/saveSystem.ts`**: Persistent `localStorage` save state with backward-compatible migration for `graphicsSettings`, `absEnabled` (default `true`), `tcEnabled` (default `true`), and `showFps` (default `false`).
+- **`src/engine/inputManager.ts`** & **`src/engine/spatialGrid.ts`**: Unified keyboard/pointer/touch/gamepad input pipeline and `SpatialHashGrid` O(1) broad-phase AABB queries.
 
-### Open World, Terrain & Characters (`src/world/`)
-- **`src/world/terrainMath.ts`**: Analytical multi-biome elevation (`getTerrainHeight`), terrain surface normals (`getTerrainNormal`), surface material detection (`asphalt`, `wet_asphalt`, `concrete`, `gravel`, `dirt`, `sand`, `grass`), surface friction/drag curves, 4 drivable stunt ramps (`WORLD_RAMPS`), 25 interconnected road segments (`WORLD_ROADS`), and all **15 named regions** (`WORLD_REGIONS`) with road-aligned fast-travel spawn coordinates & headings.
-- **`src/world/buildOpenWorld.ts`**: Spatial-chunked (`200m × 200m`) 1440m × 1440m vertex-colored terrain, road network, streetlamps, traffic signals, coastal ocean/beach, port cranes & shipping containers, airport hangars/control tower/runway, racing circuit grandstand & curbs, forest/mountain pines & desert rocks, gas & repair stations (`WORLD_STATIONS`), and glowing mission checkpoint beacon.
-- **`src/world/characterAvatar.ts`**: Articulated 3rd-person human pedestrian avatar with arm/leg walk & sprint gait animation and jump vertical offset.
+### Open World, Chunk Streaming & Memory Safety (`src/world/`)
+- **`src/world/terrainMath.ts`**: Analytical multi-biome heightfield, surface normals, 7 surface material types with friction/drag curves, river/floodwater height (`getWaterSurfaceHeight`), stunt ramps, speed bumps, road network, and **16 named regions** including `mafi_urmia`.
+- **`src/world/buildOpenWorld.ts`**: `200m × 200m` chunked 1440m × 1440m world with **velocity-predictive lookahead chunk streaming** (`1.6s` heading bias capped at `110m`), runtime **`vegetationDensity` scaling** on instanced broadleaf/pine meshes (preserving city-park/courtyard core trees), active/total chunk telemetry (`getStreamingStats()`), and **deduplicated `Set`-based `dispose()`** covering geometries, materials, and textures.
 
-### Vehicle Fleet & Visual Assets (`src/scene/`)
-- **`src/scene/vehicleLoader.ts`**: Preloads 6 Draco-compressed GLB vehicles (`ferrari_458`, `porsche_911`, `lamborghini`, `suv_luxury`, `police_interceptor`, `sedan_sport`) + high-detail `peugeot_405` + sculpted `pickup_4x4` and `superbike_r`, with shared steering/wheel-spin/suspension compression/headlight/braking/reversing/police-siren/custom-paint hooks.
-- **`src/scene/buildSculptedVehicles.ts`**: Custom `ExtrudeGeometry` bevel profiles, lofted curved hoods (`BufferGeometry`), `CatmullRomCurve3` `TubeGeometry` rollbars/bullbars/exhausts, and `LatheGeometry` multi-spoke wheels for `pickup_4x4` and `superbike_r`.
-- **`src/scene/buildPeugeot405.ts`**: Detailed Peugeot 405 sedan with opening driver door, interior seats/dashboard, glass windows, and PBR trim.
-- **`src/scene/buildCourtyard.ts`**: Classic residential courtyard `(0, 0)` with elevated tile/drain/ramp geometry (zero Z-fighting), sliding driveway gate, garden trees, and facade textures.
-- **`src/scene/environmentEffects.ts`**: Dynamic sky shader + directional/hemisphere lighting across 4 time-of-day presets (`sunrise`, `day`, `sunset`, `night`), 5 weather modes (`clear`, `cloudy`, `rain`, `heavy_rain`, `fog`), pooled rain streaks, and pooled drift tire smoke / wet spray particles.
-- **`src/scene/proceduralTextures.ts`**: Procedural canvas textures (courtyard tile, wood, stucco, contact shadow AO, dust particle).
+### Vehicle Physics, AI LOD & Audio (`src/simulation/`, `src/physics/`, `src/audio/`)
+- **`src/simulation/worldPhysics.ts`**: Fixed-step 4-wheel terrain-following dynamics with Pacejka-inspired combined-slip friction circle, speed-sensitive steering with trail-brake/handbrake authority, **ABS** (threshold service-braking modulation with aerodynamic downforce factored into `peakTireAccelG`), **Traction Control (TC)** (wheelspin torque trim on wet/corner exits), unrestricted manual handbrake drift oversteer, rollover + recovery (`recoverFlippedVehicle`), collision damage + `repairVehicle`, floodwater wading/hydroplaning, and bidirectional Rapier3D prop impulses.
+- **`src/simulation/livingWorldAI.ts`**: Pooled AI traffic (`18` vehicles across 4 loops including Mafi Urmia) and `18` articulated procedural pedestrians with **3-tier distance LOD** (near full kinematics/animations, mid throttled 2-tick terrain/grid/animation refresh, far hidden lightweight waypoint advance), runtime `setDensity(trafficDensity, npcDensity)`, `getStats()`, and **deduplicated leak-free `dispose()`** (no double-disposal of shared pedestrian or vehicleLoader template geometries).
+- **`src/physics/rapierWorld.ts`** & **`src/physics/physicsDebug.ts`**: Rapier3D dynamic cones/barrels/crates and optional `F9` physics debug wireframe visualizer (strictly OFF by default).
+- **`src/audio/carAudio.ts`**: Procedural Web Audio engine with **36 mutually distinct engine & horn audio recipes**.
 
-### Physics, Simulation & Audio (`src/simulation/`, `src/physics/`, `src/audio/`)
-- **`src/simulation/worldPhysics.ts`**: Fixed-step 4-wheel terrain-following vehicle dynamics (surface grip, suspension pitch/roll + individual wheel compression, 6-speed automatic & manual transmission, nitro/drift, fuel & hull health, ramp launch airtime, multi-vehicle proximity entry, and glancing wall collision impulse).
-- **`src/simulation/livingWorldAI.ts`**: Pooled GPU instanced/group AI traffic (`Sedan`, `Sports`, `SUV`, `Truck`) orbiting road loops with traffic intersection braking, plus walking sidewalk pedestrians.
-- **`src/simulation/missions.ts`**: 5 structured activities (`free_roam`, `highway_race`, `airport_sprint`, `mountain_time_trial`, `port_delivery`) with checkpoint progression, timers, and credit rewards.
-- **`src/physics/rapierWorld.ts`**: `@dimforge/rapier3d-compat` rigid-body simulation for dynamic traffic cones, barrels, and crates scattered across the airport, port, circuit, and highway.
-- **`src/audio/carAudio.ts`**: Procedural Web Audio synthesizer with 4 distinct engine profiles (`supercar_v8`, `sport_i4`, `suv_v6`, `superbike_i4`), tire screech, wind rush, crash impact, gear shift/click, footsteps, door thud, horn, and checkpoint chime.
-
-### React UI & HUD (`src/components/`, `src/App.tsx`)
-- **`src/components/CourtyardCanvas.tsx`**: Lightweight React wrapper mounting `GameEngine` once via `useRef`.
-- **`src/components/Minimap.tsx`**: Live top-down radar showing roads, buildings, stations, parked vehicles, AI traffic, GPS & checkpoint pins, and click-to-open World Map.
-- **`src/components/WorldMapModal.tsx`**: Interactive `[M]` 1400×1400m World Map with click-to-place GPS waypoints and 15-region Fast Travel (`سفر سریع`).
-- **`src/components/GarageModal.tsx`**: 9-vehicle dealership & customization studio (Fleet buy/select, Metallic/Matte/Chrome/Satin paint & rim finishes, and 5-part 3-level Engine/Turbo/Brakes/Tires/Suspension upgrades).
-- **`src/components/MissionsModal.tsx`**, **`src/components/SettingsModal.tsx`**, **`src/components/VirtualJoystick.tsx`**, and **`src/App.tsx`**: RTL Persian HUD, mobile touch joystick + bottom action dock, graphics presets (`low`/`medium`/`high`/`ultra`), manual/auto gearbox toggle, and achievements tracker.
+### UI & Showroom (`src/components/`, `src/App.tsx`)
+- **`src/components/SettingsModal.tsx`**: Granular graphics presets (`سبک`, `متوسط`, `بالا`, `اولترا`, `سفارشی`), expandable 11-control custom graphics panel, LTR sliders inside RTL layout, ABS/TC toggles, manual/auto gearbox toggle, camera selector, optional FPS/memory overlay toggle, optional `F9` physics debug toggle, and achievements tracker. Zero `backdrop-blur` over WebGL.
+- **`src/App.tsx`**: Persian RTL HUD, compact optional top-center `fps-hud` (OFF by default, never collides with Settings modal or minimap), active `ABS`/`TC` badges in the car speedometer cluster, Garage Showroom (`GarageModal`), World Map (`WorldMapModal`), Missions (`MissionsModal`), and dedicated multi-touch `CarDrivingController`.
 
 ---
 
-## Verification & Test Summary
-- **Unit Tests (`npx --yes tsx --test src/simulation/worldPhysics.test.ts`)**: **16 / 16 passing** (spawning, proximity entry, acceleration/steering/gate containment, open-gate highway exit, fast-exit lockout, analog joystick axes, vehicle tier performance gap, wall/traffic impulse resolution, mission progression, 15-region elevation/coordinate mapping, surface friction curves, parked vehicle switching, manual 6-speed shifting, stunt ramp airtime, spatial hash O(1) queries, mission catalog validity).
-- **Build & Type Check**: `npm run build` (`compile_applet`) and `tsc --noEmit` (`lint_applet`) both pass with 0 errors.
-- **Browser Verification (`playwright-cli` Round 1 & Round 2)**:
-  - Verified 0 console errors and 0 failed network requests across title screen, courtyard foot mode, garage purchase/upgrade, Airport runway fast travel + driving (`pickup_4x4`), cockpit camera, sunset/cloudy mission run, and responsive mobile `390x844` layout with zero HUD overlap.
+## Asset Inventory & License / Integration Audit (`public/models/` — 46 MB, 48 `.glb` files)
+
+### Integrated Hero & Classic Vehicles (`public/models/*.glb`)
+| File | Size | Status |
+|---|---|---|
+| `charger_patrol.glb` | 5.3 MB | Integrated (large file — optimization candidate) |
+| `grand_cherokee.glb` | 4.2 MB | Integrated (large file — optimization candidate) |
+| `jeep_gladiator.glb` | 3.9 MB | Integrated (large file — optimization candidate) |
+| `ferrari.glb` | 2.2 MB | Integrated |
+| `charger_2012.glb` | 2.0 MB | Integrated (large file — optimization candidate) |
+| `ducati_v4r.glb` | 846 KB | Integrated |
+| `lamborghini_light.glb` | 42 KB | Integrated |
+| `rally-chassis.glb` + `rally-wheel.glb` | 4.8 KB + 4.8 KB | Integrated |
+
+### Integrated Fleet GLBs (`public/models/fleet/` — 27 files, 7.9 MB)
+- Includes 22 Polyfork-style fleet models (`ambulance_rescue`, `boxy_sedan`, `camper_van`, `city_saloon`, `compact_hatch`, `convertible_roadster`, `delivery_box`, `family_crossover`, `family_wagon`, `gt3_track`, `hot_hatch`, `muscle_classic`, `patrol_cruiser`, `ranger_pickup`, `scout_offroader`, `small_hatchback`, `stretch_limo`, `suburban_pickup`, `touring_moto`, `town_luxury`, `transit_bus`, `wedge_supercar`) and 5 Kenney vehicles (`kenney_firetruck`, `kenney_formula`, `kenney_hatch_sport`, `kenney_suv`, `kenney_van`).
+- **Fixed Texture Bug**: Replaced the earlier 1.4 KB placeholder PNG in `public/models/fleet/Textures/colormap.png` with the authentic 13 KB `public/models/traffic/Textures/colormap.png`.
+
+### Integrated Traffic GLBs (`public/models/traffic/` — 5 files, 877 KB)
+- `police.glb`, `sedan.glb`, `sedan-sports.glb`, `suv-luxury.glb`, `taxi.glb` + `Textures/colormap.png` (13 KB).
+
+### Staged Character GLBs (`public/models/characters/` — 7 files, 5.5 MB — **NOT YET INTEGRATED**)
+- `commuter.glb` (731 KB), `customer.glb` (763 KB), `hoodie_youth.glb` (691 KB), `mechanic.glb` (975 KB), `officer.glb` (760 KB), `salaryman.glb` (768 KB), `shopkeeper.glb` (908 KB).
+- Header inspection confirmed all 7 include skeletal skins (6–9) and animations (`Idle`, `Walk`, `Run`). Currently, `livingWorldAI.ts` still renders articulated procedural capsule pedestrians.
+
+### License Verification Note
+- Existing hero GLBs and Polyfork/Kenney assets reside in the repository without bundled per-file `LICENSE.txt` receipts in `public/models/`. Confirm redistribution terms before commercial distribution. No fake or unverified external asset downloads were performed.
 
 ---
 
-## Known Limitations & Next Expansion Hooks
-1. **Interior Cab Meshes on Custom Extruded Vehicles**: `pickup_4x4` uses a solid extruded outer hull, so its cockpit camera (`driverSeatOffset`) sits inside backface-culled geometry looking forward rather than a sculpted multi-piece hollow cab with dashboard gauges (GLB vehicles and `peugeot_405` already render interiors cleanly). Replacing `pickup_4x4` with a split chassis + separate A/B/C pillars and dashboard console is the cleanest next polish item.
-2. **Traffic Path Graph**: Current `LivingWorldAIManager` uses closed perimeter/boulevard loops; upgrading to a multi-intersection graph with lane-changing and player honk reactions would add further San Andreas-style liveliness.
-3. **Garage 3D Turntable Enhancements**: Adding live stat comparison bars against the currently active vehicle and wheel rim geometry swaps in `GarageModal` can plug directly into `VehicleCustomization` and `VEHICLE_SPECS`.
+## Verification, Tests & Real Benchmark Results
+
+### Automated Checks
+- **Unit Tests (`npx --yes tsx --test src/simulation/worldPhysics.test.ts`)**: **36 / 36 passing** (includes new ABS modulation, handbrake-drift independence, TC wet corner exit, and monotonic `GRAPHICS_PRESET_CONFIGS` checks).
+- **Type Check (`tsc --noEmit`)**: **0 errors**.
+- **Production Build (`npm run build`)**: **Succeeded**.
+
+### Real Headless Browser Benchmark (Chromium + SwiftShader CPU WebGL)
+> **Important**: All FPS numbers below come from **headless SwiftShader software rendering** (CPU), NOT a hardware GPU. Real desktop/mobile GPUs render significantly faster.
+
+- **Pre-edit startup baseline (1280×720, loading/early loop)**: `12.7 FPS` (`78.5 ms/frame`), `272.8 MB` JS heap, `0` console errors.
+- **Post-edit active gameplay (1440×900, `high` preset, fully loaded courtyard)**:
+  - `5.5 FPS` (`181.4 ms/frame` steady; shader-compile spike seen on preset switch `2764.9 ms`), **`110.6 MB` JS heap**, **`405` draw calls**, **`18/18` chunks** visible at `740m`, **`15` AI cars + `16` pedestrians** active.
+  - **`0` console errors, `0` warnings** (authentic Kenney `colormap.png` loads cleanly).
+  - **Defaults confirmed**: `fps-hud` OFF by default, `physics-debug-hud` OFF by default.
+  - **Preset switching verified**: `low` → `ultra` → `high` + Custom panel toggle execute smoothly.
+  - **Mobile `390×844` verified**: `scrollWidth === 390` (`overflowX: false`).
+
+---
+
+## Known Bottlenecks & Next Development Phase
+1. **Large Hero GLB Download Size (`46 MB` total)**: `charger_patrol.glb` (5.3 MB), `grand_cherokee.glb` (4.2 MB), `jeep_gladiator.glb` (3.9 MB), and `charger_2012.glb` (2.0 MB) dominate initial load time on `car.t-site.ir`. Compressing with Draco/Meshopt + KTX2/WebP textures is the highest-impact load optimization.
+2. **Draw Call Count (`405 DC` at spawn)**: Merging static chunk props and reducing unique materials in `buildCourtyard.ts` / `buildOpenWorld.ts` will push hardware FPS higher and stabilize frame times.
+3. **Rigged Character GLB Integration**: Swapping the procedural capsule pedestrians in `livingWorldAI.ts` to the 7 already-staged skeletal GLBs (`Idle`, `Walk`, `Run`) via `AnimationMixer` + `SkeletonUtils.clone` (with instanced/distance LOD).
+4. **Anti-Aliasing Live Note**: Hardware WebGL MSAA cannot be changed dynamically after `WebGLRenderer` creation; currently persisted for next reload while resolution scaling updates immediately.
+5. **GitHub Deployment Sync**: This container has no `.git/` or GitHub token. Use the AI Studio **GitHub** sync button to commit/push these verified changes to `main`, which triggers `.github/workflows/deploy.yml` and publishes to `https://car.t-site.ir`.

@@ -52,7 +52,17 @@ export interface OpenWorldRig {
   stations: WorldStationMarker[];
   buildings: BuildingFootprint[];
   setCheckpoint: (pos: { x: number; z: number } | null, isFinish?: boolean) => void;
-  update: (elapsed: number, camX: number, camZ: number, quality: GraphicsQuality) => void;
+  setVegetationDensity: (density: number) => void;
+  getStreamingStats: () => { activeChunks: number; totalChunks: number };
+  update: (
+    elapsed: number,
+    camX: number,
+    camZ: number,
+    quality: GraphicsQuality,
+    velX?: number,
+    velZ?: number,
+    viewDistOverride?: number
+  ) => void;
   dispose: () => void;
 }
 
@@ -191,6 +201,8 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
 
   const CHUNK_SIZE = 200;
   const chunks = new Map<string, WorldChunk>();
+  const vegInstanced: { mesh: THREE.InstancedMesh; fullCount: number; minCount: number }[] = [];
+  let activeChunkCount = 0;
   const getChunkGroup = (wx: number, wz: number): THREE.Group => {
     const cx = Math.floor(wx / CHUNK_SIZE);
     const cz = Math.floor(wz / CHUNK_SIZE);
@@ -1443,6 +1455,10 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
     trunkInst.castShadow = !isSoftwareGl;
     crownInst.castShadow = !isSoftwareGl;
     crownInst.receiveShadow = true;
+    vegInstanced.push(
+      { mesh: trunkInst, fullCount: broadleafCoords.length, minCount: Math.min(12, broadleafCoords.length) },
+      { mesh: crownInst, fullCount: broadleafCoords.length, minCount: Math.min(12, broadleafCoords.length) }
+    );
     root.add(trunkInst, crownInst);
   }
 
@@ -1514,6 +1530,10 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
     pCrownInst.computeBoundingSphere();
     pTrunkInst.castShadow = !isSoftwareGl;
     pCrownInst.castShadow = !isSoftwareGl;
+    vegInstanced.push(
+      { mesh: pTrunkInst, fullCount: pineCoords.length, minCount: Math.min(16, pineCoords.length) },
+      { mesh: pCrownInst, fullCount: pineCoords.length, minCount: Math.min(16, pineCoords.length) }
+    );
     root.add(pTrunkInst, pCrownInst);
   }
 
@@ -1620,19 +1640,52 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
       ringMat.emissive.setHex(col);
       beamMat.color.setHex(col);
     },
-    update(elapsed, camX, camZ, quality) {
-      // Chunk distance visibility streaming
-      const streamDist =
-        quality === 'low' ? 360 : quality === 'medium' ? 520 : quality === 'high' ? 700 : 940;
+    setVegetationDensity(density: number) {
+      const clamped = Math.max(0.25, Math.min(1.0, density));
+      for (const entry of vegInstanced) {
+        entry.mesh.count = Math.max(
+          entry.minCount,
+          Math.min(entry.fullCount, Math.round(entry.fullCount * clamped))
+        );
+      }
+    },
+    getStreamingStats() {
+      return { activeChunks: activeChunkCount, totalChunks: chunks.size };
+    },
+    update(elapsed, camX, camZ, quality, velX = 0, velZ = 0, viewDistOverride) {
+      // Predictive velocity-biased chunk streaming prevents pop-in at highway speeds
+      const baseDist =
+        typeof viewDistOverride === 'number'
+          ? viewDistOverride
+          : quality === 'low'
+            ? 380
+            : quality === 'medium'
+              ? 560
+              : quality === 'high'
+                ? 740
+                : 1020;
+      const lookaheadSec = 1.6;
+      const focusX = camX + Math.max(-110, Math.min(110, velX * lookaheadSec));
+      const focusZ = camZ + Math.max(-110, Math.min(110, velZ * lookaheadSec));
       const camChunkX = Math.floor(camX / CHUNK_SIZE);
       const camChunkZ = Math.floor(camZ / CHUNK_SIZE);
-      const maxChunkRad = Math.ceil(streamDist / CHUNK_SIZE);
+      const focusChunkX = Math.floor(focusX / CHUNK_SIZE);
+      const focusChunkZ = Math.floor(focusZ / CHUNK_SIZE);
+      const maxChunkRad = Math.max(1, Math.ceil(baseDist / CHUNK_SIZE));
 
+      let visibleCount = 0;
       chunks.forEach((ch) => {
-        const dx = Math.abs(ch.cx - camChunkX);
-        const dz = Math.abs(ch.cz - camChunkZ);
-        ch.group.visible = dx <= maxChunkRad && dz <= maxChunkRad;
+        const dxCam = Math.abs(ch.cx - camChunkX);
+        const dzCam = Math.abs(ch.cz - camChunkZ);
+        const dxFoc = Math.abs(ch.cx - focusChunkX);
+        const dzFoc = Math.abs(ch.cz - focusChunkZ);
+        const visible =
+          (dxCam <= maxChunkRad && dzCam <= maxChunkRad) ||
+          (dxFoc <= maxChunkRad && dzFoc <= maxChunkRad);
+        ch.group.visible = visible;
+        if (visible) visibleCount++;
       });
+      activeChunkCount = visibleCount;
 
       if (checkpointGroup.visible) {
         const pulse = 1.0 + Math.sin(elapsed * 4.5) * 0.06;
@@ -1641,9 +1694,29 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
       }
     },
     dispose() {
+      const disposedGeos = new Set<THREE.BufferGeometry>();
+      const disposedMats = new Set<THREE.Material>();
+      const disposedTex = new Set<THREE.Texture>();
       root.traverse((c) => {
         if (c instanceof THREE.Mesh) {
-          c.geometry.dispose();
+          if (c.geometry && !disposedGeos.has(c.geometry)) {
+            disposedGeos.add(c.geometry);
+            c.geometry.dispose();
+          }
+          const mats = Array.isArray(c.material) ? c.material : [c.material];
+          for (const m of mats) {
+            if (!m || disposedMats.has(m)) continue;
+            disposedMats.add(m);
+            const std = m as THREE.MeshStandardMaterial;
+            const maps = [std.map, std.normalMap, std.roughnessMap, std.metalnessMap, std.emissiveMap];
+            for (const tx of maps) {
+              if (tx && !disposedTex.has(tx)) {
+                disposedTex.add(tx);
+                tx.dispose();
+              }
+            }
+            m.dispose();
+          }
         }
       });
     },

@@ -51,7 +51,100 @@ export type DrivetrainType = 'FWD' | 'RWD' | 'AWD';
 
 export type WeatherMode = 'clear' | 'cloudy' | 'rain' | 'heavy_rain' | 'fog';
 export type TimeOfDayPreset = 'sunrise' | 'day' | 'sunset' | 'night';
-export type GraphicsQuality = 'low' | 'medium' | 'high' | 'ultra';
+export type GraphicsQuality = 'low' | 'medium' | 'high' | 'ultra' | 'custom';
+export type GraphicsPresetId = Exclude<GraphicsQuality, 'custom'>;
+export type ShadowQualityLevel = 'off' | 'low' | 'medium' | 'high';
+export type PhysicsQualityLevel = 'balanced' | 'high' | 'ultra';
+
+export interface GraphicsSettings {
+  preset: GraphicsQuality;
+  shadowQuality: ShadowQualityLevel;
+  textureQuality: number; // 0.5..1.0 scaling anisotropy & pixel ratio budget
+  viewDistance: number; // 320..1100 meters streaming / fog / far clip
+  ambientOcclusion: boolean; // Hemisphere/env ambient richness
+  antiAliasing: boolean; // Preferred renderer AA (applied cleanly on re-init)
+  reflectionQuality: number; // 0.15..1.0 scaling scene.environmentIntensity
+  postProcessing: boolean; // Bloom/ACES EffectComposer on hardware WebGL
+  vegetationDensity: number; // 0.25..1.0 scales outer forest/hill instanced trees
+  trafficDensity: number; // 0.25..1.0 scales active AI vehicles
+  npcDensity: number; // 0.25..1.0 scales active pedestrians
+  physicsQuality: PhysicsQualityLevel; // Fixed-step cap & dynamic detail
+}
+
+export interface PerfTelemetry {
+  fps: number;
+  frameTimeMs: number;
+  drawCalls: number;
+  triangles: number;
+  activeChunks: number;
+  totalChunks: number;
+  activeTraffic: number;
+  activePeds: number;
+  heapMb: number | null;
+  geometries: number;
+  textures: number;
+  softwareGl: boolean;
+}
+
+export const GRAPHICS_PRESET_CONFIGS: Record<GraphicsPresetId, GraphicsSettings> = {
+  low: {
+    preset: 'low',
+    shadowQuality: 'off',
+    textureQuality: 0.6,
+    viewDistance: 380,
+    ambientOcclusion: false,
+    antiAliasing: false,
+    reflectionQuality: 0.28,
+    postProcessing: false,
+    vegetationDensity: 0.35,
+    trafficDensity: 0.45,
+    npcDensity: 0.4,
+    physicsQuality: 'balanced',
+  },
+  medium: {
+    preset: 'medium',
+    shadowQuality: 'low',
+    textureQuality: 0.8,
+    viewDistance: 560,
+    ambientOcclusion: true,
+    antiAliasing: true,
+    reflectionQuality: 0.44,
+    postProcessing: false,
+    vegetationDensity: 0.65,
+    trafficDensity: 0.65,
+    npcDensity: 0.65,
+    physicsQuality: 'high',
+  },
+  high: {
+    preset: 'high',
+    shadowQuality: 'medium',
+    textureQuality: 0.92,
+    viewDistance: 740,
+    ambientOcclusion: true,
+    antiAliasing: true,
+    reflectionQuality: 0.56,
+    postProcessing: false,
+    vegetationDensity: 0.88,
+    trafficDensity: 0.82,
+    npcDensity: 0.9,
+    physicsQuality: 'high',
+  },
+  ultra: {
+    preset: 'ultra',
+    shadowQuality: 'high',
+    textureQuality: 1.0,
+    viewDistance: 1020,
+    ambientOcclusion: true,
+    antiAliasing: true,
+    reflectionQuality: 0.72,
+    postProcessing: true,
+    vegetationDensity: 1.0,
+    trafficDensity: 1.0,
+    npcDensity: 1.0,
+    physicsQuality: 'ultra',
+  },
+};
+
 export type TransmissionMode = 'auto' | 'manual';
 
 export type CameraMode =

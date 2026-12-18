@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { SpatialAABB, SpatialHashGrid } from '../engine/spatialGrid';
 import type { LoadedVehicleAssets } from '../scene/vehicleLoader';
-import type { GraphicsQuality } from '../types/game';
+import { GRAPHICS_PRESET_CONFIGS, type GraphicsQuality } from '../types/game';
 import { getTerrainHeight } from '../world/terrainMath';
 import type { PedestrianCollider, TrafficCollider } from './worldPhysics';
 
@@ -179,6 +179,7 @@ export class LivingWorldAIManager {
   private pedestrians: PedestrianState[] = [];
   private activeCarLimit = 18;
   private activePedLimit = 18;
+  private lodTick = 0;
 
   constructor(assets: LoadedVehicleAssets, isSoftwareGl: boolean) {
     this.root.name = 'living-world-ai';
@@ -432,15 +433,29 @@ export class LivingWorldAIManager {
   }
 
   public setQuality(quality: GraphicsQuality): void {
-    this.activeCarLimit =
-      quality === 'low' ? 8 : quality === 'medium' ? 10 : quality === 'high' ? 12 : 16;
-    this.activePedLimit = quality === 'low' ? 8 : quality === 'medium' ? 12 : this.pedestrians.length;
+    const cfg =
+      quality === 'custom' ? GRAPHICS_PRESET_CONFIGS.high : GRAPHICS_PRESET_CONFIGS[quality];
+    this.setDensity(cfg.trafficDensity, cfg.npcDensity);
+  }
+
+  public setDensity(trafficDensity: number, npcDensity: number): void {
+    const tClamped = Math.max(0.25, Math.min(1.0, trafficDensity));
+    const pClamped = Math.max(0.25, Math.min(1.0, npcDensity));
+    this.activeCarLimit = Math.max(4, Math.min(this.cars.length, Math.round(this.cars.length * tClamped)));
+    this.activePedLimit = Math.max(4, Math.min(this.pedestrians.length, Math.round(this.pedestrians.length * pClamped)));
     this.cars.forEach((c, idx) => {
-      c.mesh.visible = idx < this.activeCarLimit;
+      if (idx >= this.activeCarLimit) c.mesh.visible = false;
     });
     this.pedestrians.forEach((p, idx) => {
-      p.root.visible = idx < this.activePedLimit;
+      if (idx >= this.activePedLimit) p.root.visible = false;
     });
+  }
+
+  public getStats(): { activeTraffic: number; activePeds: number } {
+    return {
+      activeTraffic: Math.min(this.activeCarLimit, this.cars.length),
+      activePeds: Math.min(this.activePedLimit, this.pedestrians.length),
+    };
   }
 
   public step(
@@ -450,7 +465,8 @@ export class LivingWorldAIManager {
     playerSpeed = 0,
     colliderGrid?: SpatialHashGrid
   ): void {
-    // 1. Update AI Traffic Vehicles (with real collision impulse recovery!)
+    this.lodTick = (this.lodTick + 1) & 1023;
+    // 1. Update AI Traffic Vehicles (3-tier Distance LOD + real collision impulse recovery!)
     for (let i = 0; i < this.activeCarLimit && i < this.cars.length; i++) {
       const car = this.cars[i];
       const loop = LOOPS[car.loopIndex];
@@ -528,11 +544,16 @@ export class LivingWorldAIManager {
       const isVisible = distSq < 185 * 185;
       car.mesh.visible = isVisible;
       if (isVisible) {
-        car.y = getTerrainHeight(car.x, car.z);
+        const isNear = distSq < 65 * 65;
+        if (isNear || ((this.lodTick + i) & 1) === 0) {
+          car.y = getTerrainHeight(car.x, car.z);
+        }
         car.wheelSpin += (car.currentSpeed / 0.34) * dt;
         car.mesh.position.set(car.x, car.y, car.z);
         car.mesh.rotation.set(car.impactPitch, car.yaw, car.impactRoll);
-        for (const w of car.wheels) w.rotation.x = car.wheelSpin;
+        if (isNear) {
+          for (const w of car.wheels) w.rotation.x = car.wheelSpin;
+        }
       } else {
         car.y = 0;
       }
@@ -587,33 +608,41 @@ export class LivingWorldAIManager {
         }
       }
 
-      // Keep pedestrians cleanly outside tree trunks & building walls
-      if (distPlayer < 120) {
+      // Keep pedestrians cleanly outside tree trunks & building walls (near/mid LOD only)
+      if (distPlayer < 95 && (distPlayer < 45 || ((this.lodTick + i) & 1) === 0)) {
         const res = resolvePointOutOfGrid(p.x, p.z, 0.32, colliderGrid);
         p.x = res.x;
         p.z = res.z;
       }
 
-      const pedVisible = distPlayer < 165;
+      const pedVisible = distPlayer < 155;
       p.root.visible = pedVisible;
       if (pedVisible) {
-        const py = getTerrainHeight(p.x, p.z);
-        p.root.position.set(p.x, py, p.z);
+        const isNear = distPlayer < 55;
+        if (isNear || ((this.lodTick + i) & 1) === 0) {
+          const py = getTerrainHeight(p.x, p.z);
+          p.root.position.set(p.x, py, p.z);
+        } else {
+          p.root.position.x = p.x;
+          p.root.position.z = p.z;
+        }
         p.root.rotation.y = p.yaw;
 
-        const isKnocked = p.knockedTimer > 0;
-        const isPaused = !isKnocked && p.pauseTimer > 0;
-        const amp = isKnocked ? 0.95 : isPaused ? 0.04 : distPlayer < 9.5 && Math.abs(playerSpeed) > 5.0 ? 0.85 : 0.52;
-        const swing = Math.sin(p.walkPhase) * amp;
+        if (isNear || ((this.lodTick + i) & 1) === 0) {
+          const isKnocked = p.knockedTimer > 0;
+          const isPaused = !isKnocked && p.pauseTimer > 0;
+          const amp = isKnocked ? 0.95 : isPaused ? 0.04 : distPlayer < 9.5 && Math.abs(playerSpeed) > 5.0 ? 0.85 : 0.52;
+          const swing = Math.sin(p.walkPhase) * amp;
 
-        p.legL.rotation.x = swing;
-        p.legR.rotation.x = -swing;
-        p.armL.rotation.x = isKnocked ? -1.4 : -swing * 0.78;
-        p.armR.rotation.x = isKnocked ? -1.1 : swing * 0.78;
-        p.bodyGroup.position.y = isPaused || isKnocked ? 0 : Math.abs(Math.sin(p.walkPhase)) * 0.036;
-        p.bodyGroup.rotation.x = p.fallPitch;
-        p.bodyGroup.rotation.z = p.fallRoll;
-        p.headPivot.rotation.y = isPaused ? Math.sin(p.pauseTimer * 3.5) * 0.35 : 0;
+          p.legL.rotation.x = swing;
+          p.legR.rotation.x = -swing;
+          p.armL.rotation.x = isKnocked ? -1.4 : -swing * 0.78;
+          p.armR.rotation.x = isKnocked ? -1.1 : swing * 0.78;
+          p.bodyGroup.position.y = isPaused || isKnocked ? 0 : Math.abs(Math.sin(p.walkPhase)) * 0.036;
+          p.bodyGroup.rotation.x = p.fallPitch;
+          p.bodyGroup.rotation.z = p.fallRoll;
+          p.headPivot.rotation.y = isPaused ? Math.sin(p.pauseTimer * 3.5) * 0.35 : 0;
+        }
       }
     }
   }
@@ -665,15 +694,32 @@ export class LivingWorldAIManager {
   }
 
   public dispose(): void {
-    this.cars.forEach((c) => {
-      c.mesh.traverse((child) => {
-        if (child instanceof THREE.Mesh) child.geometry?.dispose();
-      });
-    });
+    // Pedestrian geometries are shared across all NPCs; dispose unique sets cleanly
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
     this.pedestrians.forEach((p) => {
       p.root.traverse((child) => {
-        if (child instanceof THREE.Mesh) child.geometry?.dispose();
+        if (child instanceof THREE.Mesh) {
+          if (child.geometry && !disposedGeos.has(child.geometry)) {
+            disposedGeos.add(child.geometry);
+            child.geometry.dispose();
+          }
+          const mats = Array.isArray(child.material) ? child.material : [child.material];
+          for (const m of mats) {
+            if (m && !disposedMats.has(m)) {
+              disposedMats.add(m);
+              m.dispose();
+            }
+          }
+        }
       });
+    });
+    // Traffic template geometries are owned by vehicleLoader; only detach wrappers here
+    this.cars.forEach((c) => {
+      this.root.remove(c.mesh);
+    });
+    this.pedestrians.forEach((p) => {
+      this.root.remove(p.root);
     });
     this.cars = [];
     this.pedestrians = [];

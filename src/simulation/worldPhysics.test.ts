@@ -12,7 +12,7 @@ import {
 } from '../world/terrainMath';
 import { WORLD_BUILDINGS, generateWorldTreePlacements } from '../world/buildOpenWorld';
 import { VEHICLE_AUDIO_RECIPES } from '../audio/carAudio';
-import { DEFAULT_UPGRADES, VEHICLE_ORDER, VEHICLE_SPECS } from '../types/game';
+import { DEFAULT_UPGRADES, GRAPHICS_PRESET_CONFIGS, VEHICLE_ORDER, VEHICLE_SPECS } from '../types/game';
 import {
   MISSION_CATALOG,
   createMissionState,
@@ -936,6 +936,90 @@ test('physics simulation remains consistent across 30fps, 60fps, and 120fps fram
     `2s final speed should converge across frame rates (30fps=${r30.speed.toFixed(2)}, 60fps=${r60.speed.toFixed(2)}, 120fps=${r120.speed.toFixed(2)})`
   );
 });
+
+test('ABS modulates hard service braking while preserving steering and never blocks handbrake drift', () => {
+  const absWorld = createInitialWorldState('ferrari_458');
+  absWorld.mode = 'car';
+  absWorld.absEnabled = true;
+  absWorld.car.x = 120;
+  absWorld.car.z = 445;
+  absWorld.car.yaw = Math.PI / 2;
+  absWorld.car.speed = 36;
+  absWorld.car.vx = 36;
+
+  let absTriggered = false;
+  for (let i = 0; i < 15; i++) {
+    stepCarPhysics(absWorld, { ...NO_INPUT, backward: true, left: true }, 0.016);
+    if (absWorld.car.telemetry.absActive) absTriggered = true;
+  }
+  assert.ok(absTriggered, 'ABS should activate during hard high-speed braking');
+  assert.ok(absWorld.car.speed < 33, 'ABS must still decelerate strongly');
+
+  // Handbrake drift must NOT trigger ABS lock prevention
+  const hbWorld = createInitialWorldState('ferrari_458');
+  hbWorld.mode = 'car';
+  hbWorld.absEnabled = true;
+  hbWorld.tcEnabled = true;
+  hbWorld.car.x = 120;
+  hbWorld.car.z = 445;
+  hbWorld.car.yaw = Math.PI / 2;
+  hbWorld.car.speed = 30;
+  hbWorld.car.vx = 30;
+
+  let hbAbsTriggered = false;
+  for (let i = 0; i < 20; i++) {
+    stepCarPhysics(hbWorld, { ...NO_INPUT, handbrake: true, left: true }, 0.016);
+    if (hbWorld.car.telemetry.absActive) hbAbsTriggered = true;
+  }
+  assert.equal(hbAbsTriggered, false, 'Handbrake drift must never be blocked by ABS');
+  assert.ok(hbWorld.car.driftSlip > 0.3, `Drift slip must remain active with ABS/TC ON (got ${hbWorld.car.driftSlip.toFixed(2)})`);
+});
+
+test('Traction Control trims excess drive torque on wet sharp corner exits', () => {
+  const tcOn = createInitialWorldState('ferrari_458');
+  tcOn.mode = 'car';
+  tcOn.weather = 'heavy_rain';
+  tcOn.tcEnabled = true;
+  tcOn.car.x = 120;
+  tcOn.car.z = 445;
+  tcOn.car.yaw = Math.PI / 2;
+  tcOn.car.speed = 18;
+  tcOn.car.vx = 18;
+
+  const tcOff = createInitialWorldState('ferrari_458');
+  tcOff.mode = 'car';
+  tcOff.weather = 'heavy_rain';
+  tcOff.tcEnabled = false;
+  tcOff.car.x = 120;
+  tcOff.car.z = 445;
+  tcOff.car.yaw = Math.PI / 2;
+  tcOff.car.speed = 18;
+  tcOff.car.vx = 18;
+
+  let tcTriggered = false;
+  for (let i = 0; i < 22; i++) {
+    stepCarPhysics(tcOn, { ...NO_INPUT, forward: true, left: true }, 0.016);
+    stepCarPhysics(tcOff, { ...NO_INPUT, forward: true, left: true }, 0.016);
+    if (tcOn.car.telemetry.tcActive) tcTriggered = true;
+  }
+  assert.ok(tcTriggered, 'TC should trigger during aggressive wet-road corner acceleration');
+  assert.ok(
+    tcOn.car.telemetry.tireGripLat > tcOff.car.telemetry.tireGripLat,
+    `TC ON should retain higher rear lateral grip than TC OFF (${tcOn.car.telemetry.tireGripLat.toFixed(2)} vs ${tcOff.car.telemetry.tireGripLat.toFixed(2)})`
+  );
+});
+
+test('GRAPHICS_PRESET_CONFIGS scale monotonically from low to ultra', () => {
+  const { low, medium, high, ultra } = GRAPHICS_PRESET_CONFIGS;
+  assert.ok(low.viewDistance < medium.viewDistance && medium.viewDistance < high.viewDistance && high.viewDistance < ultra.viewDistance);
+  assert.ok(low.vegetationDensity < medium.vegetationDensity && medium.vegetationDensity < high.vegetationDensity && high.vegetationDensity < ultra.vegetationDensity);
+  assert.ok(low.trafficDensity < medium.trafficDensity && medium.trafficDensity < high.trafficDensity && high.trafficDensity < ultra.trafficDensity);
+  assert.ok(low.npcDensity < medium.npcDensity && medium.npcDensity < high.npcDensity && high.npcDensity < ultra.npcDensity);
+  assert.ok(low.reflectionQuality < medium.reflectionQuality && medium.reflectionQuality < high.reflectionQuality && high.reflectionQuality < ultra.reflectionQuality);
+  assert.equal(low.shadowQuality, 'off');
+  assert.equal(ultra.postProcessing, true);
+});
+
 
 
 

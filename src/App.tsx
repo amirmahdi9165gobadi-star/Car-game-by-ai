@@ -23,11 +23,13 @@ import {
 } from './engine/saveSystem';
 import {
   DEFAULT_UPGRADES,
+  GRAPHICS_PRESET_CONFIGS,
   VEHICLE_ORDER,
   VEHICLE_SPECS,
   type CameraMode,
   type GarageCameraPreset,
   type GraphicsQuality,
+  type GraphicsSettings,
   type MissionType,
   type RegionId,
   type TimeOfDayPreset,
@@ -80,6 +82,22 @@ const INITIAL_HUD: HudSnapshot = {
     combinedSlipUtil: 0,
     surfaceGripVal: 1,
     lastCollisionEvent: null,
+    absActive: false,
+    tcActive: false,
+  },
+  perf: {
+    fps: 0,
+    frameTimeMs: 0,
+    drawCalls: 0,
+    triangles: 0,
+    activeChunks: 0,
+    totalChunks: 0,
+    activeTraffic: 0,
+    activePeds: 0,
+    heapMb: null,
+    geometries: 0,
+    textures: 0,
+    softwareGl: false,
   },
 };
 
@@ -496,7 +514,11 @@ export default function App() {
         timeOfDay={timeOfDay}
         weather={weather}
         quality={saveState.settings.quality}
+        graphicsSettings={saveState.settings.graphicsSettings}
         transmission={saveState.settings.transmission}
+        absEnabled={saveState.settings.absEnabled}
+        tcEnabled={saveState.settings.tcEnabled}
+        showFps={saveState.settings.showFps}
         discoveredRegions={saveState.discoveredRegions}
         unlockedAchievements={saveState.achievements}
         retryNonce={retryNonce}
@@ -707,6 +729,12 @@ export default function App() {
                         <span>سوخت {hud.fuel}%</span>
                         <span>·</span>
                         <span>بدنه {hud.health}%</span>
+                        {hud.telemetry.absActive && (
+                          <span className="px-1 rounded bg-[#f5c451]/25 text-[#f5c451] font-bold">ABS</span>
+                        )}
+                        {hud.telemetry.tcActive && (
+                          <span className="px-1 rounded bg-[#1fb8c9]/25 text-[#5ce1f0] font-bold">TC</span>
+                        )}
                       </div>
                     </div>
                     <div className="px-1.5 py-0.5 sm:px-2 sm:py-1 rounded bg-[#272e37] text-[11px] sm:text-xs font-extrabold text-[#f5c451] tabular-nums">
@@ -918,17 +946,42 @@ export default function App() {
           {settingsOpen && (
             <SettingsModal
               quality={saveState.settings.quality}
+              graphicsSettings={saveState.settings.graphicsSettings}
               transmission={saveState.settings.transmission}
               muted={saveState.settings.muted}
               volume={saveState.settings.volume}
+              absEnabled={saveState.settings.absEnabled}
+              tcEnabled={saveState.settings.tcEnabled}
+              showFps={saveState.settings.showFps}
               cameraMode={hud.carCameraMode}
               physicsDebug={hud.physicsDebug}
               unlockedAchievements={saveState.achievements}
               distanceKm={saveState.distanceDrivenKm}
-              onChangeQuality={(q: GraphicsQuality) => updateSettings({ quality: q })}
+              onChangeQuality={(q: GraphicsQuality) =>
+                updateSettings({
+                  quality: q,
+                  graphicsSettings:
+                    q === 'custom'
+                      ? { ...saveState.settings.graphicsSettings, preset: 'custom' }
+                      : { ...GRAPHICS_PRESET_CONFIGS[q], preset: q },
+                })
+              }
+              onChangeGraphicsSettings={(patch: Partial<GraphicsSettings>) =>
+                updateSettings({
+                  quality: patch.preset ?? 'custom',
+                  graphicsSettings: {
+                    ...saveState.settings.graphicsSettings,
+                    ...patch,
+                    preset: patch.preset ?? 'custom',
+                  },
+                })
+              }
               onChangeTransmission={(t: TransmissionMode) => updateSettings({ transmission: t })}
               onToggleMute={() => updateSettings({ muted: !saveState.settings.muted })}
               onChangeVolume={(v: number) => updateSettings({ volume: v })}
+              onToggleAbs={() => updateSettings({ absEnabled: !saveState.settings.absEnabled })}
+              onToggleTc={() => updateSettings({ tcEnabled: !saveState.settings.tcEnabled })}
+              onToggleShowFps={() => updateSettings({ showFps: !saveState.settings.showFps })}
               onSelectCamera={(m: CameraMode) => controllerRef.current?.setCameraMode(m)}
               onTogglePhysicsDebug={() => controllerRef.current?.togglePhysicsDebug()}
               onResetWorld={() => {
@@ -937,6 +990,28 @@ export default function App() {
               }}
               onClose={() => setSettingsOpen(false)}
             />
+          )}
+
+          {/* Optional FPS & Performance Telemetry Counter (Strictly OFF by default) */}
+          {saveState.settings.showFps && (
+            <div
+              data-testid="fps-hud"
+              dir="ltr"
+              className="fixed top-[72px] sm:top-3 left-1/2 -translate-x-1/2 z-30 pointer-events-none rounded-lg border border-[#10b981]/45 px-2.5 py-1 text-[10px] font-mono text-[#d1fae5] shadow-lg whitespace-nowrap"
+              style={{ backgroundColor: 'rgba(11, 18, 16, 0.90)' }}
+            >
+              <div className="flex items-center justify-center gap-2 font-bold">
+                <span className="text-[#34d399]">{hud.perf.fps} FPS</span>
+                <span className="text-[#94a3b8]">{hud.perf.frameTimeMs.toFixed(1)} ms</span>
+                <span className="text-[#a7f3d0]/90 font-normal hidden sm:inline">
+                  DC:{hud.perf.drawCalls} · CHK:{hud.perf.activeChunks}/{hud.perf.totalChunks} · AI:{hud.perf.activeTraffic}+{hud.perf.activePeds}
+                  {hud.perf.heapMb !== null ? ` · ${hud.perf.heapMb}MB` : ''}
+                </span>
+              </div>
+              <div className="text-[9px] text-[#a7f3d0]/90 text-center sm:hidden">
+                DC:{hud.perf.drawCalls} · CHK:{hud.perf.activeChunks}/{hud.perf.totalChunks} · AI:{hud.perf.activeTraffic}+{hud.perf.activePeds}
+              </div>
+            </div>
           )}
 
           {/* Physics Debug Overlay (Strictly OFF by default; toggled via F9 / Settings) */}

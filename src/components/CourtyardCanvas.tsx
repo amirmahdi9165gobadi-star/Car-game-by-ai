@@ -9,6 +9,7 @@ import type { AchievementId } from '../engine/saveSystem';
 import type {
   GarageCameraPreset,
   GraphicsQuality,
+  GraphicsSettings,
   MissionType,
   RegionId,
   TimeOfDayPreset,
@@ -34,7 +35,11 @@ interface CourtyardCanvasProps {
   timeOfDay: TimeOfDayPreset;
   weather: WeatherMode;
   quality: GraphicsQuality;
+  graphicsSettings: GraphicsSettings;
   transmission: TransmissionMode;
+  absEnabled: boolean;
+  tcEnabled: boolean;
+  showFps: boolean;
   discoveredRegions: RegionId[];
   unlockedAchievements: AchievementId[];
   retryNonce: number;
@@ -64,7 +69,11 @@ export function CourtyardCanvas({
   timeOfDay,
   weather,
   quality,
+  graphicsSettings,
   transmission,
+  absEnabled,
+  tcEnabled,
+  showFps,
   discoveredRegions,
   unlockedAchievements,
   retryNonce,
@@ -178,12 +187,20 @@ export function CourtyardCanvas({
   }, [weather]);
 
   useEffect(() => {
-    engineRef.current?.applyQuality(quality);
-  }, [quality]);
+    engineRef.current?.applyGraphicsSettings(graphicsSettings);
+  }, [quality, graphicsSettings]);
 
   useEffect(() => {
     engineRef.current?.setTransmission(transmission);
   }, [transmission]);
+
+  useEffect(() => {
+    engineRef.current?.setDriverAssists(absEnabled, tcEnabled);
+  }, [absEnabled, tcEnabled]);
+
+  useEffect(() => {
+    engineRef.current?.setShowFps(showFps);
+  }, [showFps]);
 
   const prevSelectedRef = useRef<VehicleId>(selectedVehicle);
   useEffect(() => {

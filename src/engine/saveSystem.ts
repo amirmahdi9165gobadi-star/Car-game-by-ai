@@ -1,7 +1,9 @@
 import {
   DEFAULT_UPGRADES,
+  GRAPHICS_PRESET_CONFIGS,
   VEHICLE_SPECS,
   type GraphicsQuality,
+  type GraphicsSettings,
   type RegionId,
   type SavedVehicleConfig,
   type TransmissionMode,
@@ -49,9 +51,13 @@ export interface SaveGameState {
   distanceDrivenKm: number;
   settings: {
     quality: GraphicsQuality;
+    graphicsSettings: GraphicsSettings;
     transmission: TransmissionMode;
     muted: boolean;
     volume: number;
+    absEnabled: boolean;
+    tcEnabled: boolean;
+    showFps: boolean;
   };
 }
 
@@ -89,9 +95,13 @@ export function createDefaultSaveState(): SaveGameState {
     distanceDrivenKm: 0,
     settings: {
       quality: 'high',
+      graphicsSettings: { ...GRAPHICS_PRESET_CONFIGS.high },
       transmission: 'auto',
       muted: false,
       volume: 0.85,
+      absEnabled: true,
+      tcEnabled: true,
+      showFps: false,
     },
   };
 }
@@ -117,7 +127,31 @@ export function loadSaveState(): SaveGameState {
       achievements: Array.isArray(parsed.achievements)
         ? (parsed.achievements as AchievementId[])
         : [],
-      settings: { ...def.settings, ...(parsed.settings ?? {}) },
+      settings: (() => {
+        const merged = { ...def.settings, ...(parsed.settings ?? {}) };
+        const q: GraphicsQuality =
+          merged.quality === 'low' ||
+          merged.quality === 'medium' ||
+          merged.quality === 'high' ||
+          merged.quality === 'ultra' ||
+          merged.quality === 'custom'
+            ? merged.quality
+            : 'high';
+        const basePreset =
+          q === 'custom' ? GRAPHICS_PRESET_CONFIGS.high : GRAPHICS_PRESET_CONFIGS[q];
+        return {
+          ...merged,
+          quality: q,
+          graphicsSettings: {
+            ...basePreset,
+            ...(parsed.settings?.graphicsSettings ?? {}),
+            preset: q,
+          },
+          absEnabled: typeof merged.absEnabled === 'boolean' ? merged.absEnabled : true,
+          tcEnabled: typeof merged.tcEnabled === 'boolean' ? merged.tcEnabled : true,
+          showFps: typeof merged.showFps === 'boolean' ? merged.showFps : false,
+        };
+      })(),
     };
   } catch {
     return def;

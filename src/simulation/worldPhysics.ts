@@ -87,6 +87,8 @@ export interface PhysicsDebugTelemetry {
   combinedSlipUtil: number;
   surfaceGripVal: number;
   lastCollisionEvent: string | null;
+  absActive?: boolean;
+  tcActive?: boolean;
 }
 
 export interface PlayerState {
@@ -171,6 +173,8 @@ export interface WorldState {
   lastCrashIntensity: number; // 0..1 impulse event consumed by audio/camera trauma
   lastAirtimeSec: number;
   distanceAccumM: number;
+  absEnabled?: boolean;
+  tcEnabled?: boolean;
 }
 
 export interface InputState {
@@ -336,6 +340,8 @@ export function createCarState(
       combinedSlipUtil: 0,
       surfaceGripVal: 1.05,
       lastCollisionEvent: null,
+      absActive: false,
+      tcActive: false,
     },
     surface: getSurfaceType(x, z),
     regionId: getRegionAt(x, z).id,
@@ -400,6 +406,8 @@ export function createInitialWorldState(selectedVehicle: VehicleId = 'ferrari_45
     lastCrashIntensity: 0,
     lastAirtimeSec: 0,
     distanceAccumM: 0,
+    absEnabled: true,
+    tcEnabled: true,
   };
 }
 
@@ -909,6 +917,14 @@ function stepCarPhysicsSingle(
 
   let longAccel = 0;
   car.braking = false;
+  car.telemetry.absActive = false;
+  car.telemetry.tcActive = false;
+  const absOn = world.absEnabled !== false;
+  const tcOn = world.tcEnabled !== false;
+  const peakTireAccelG = Math.max(
+    5.5,
+    tuned.gripFactor * surfaceGrip * waterGripMult * aeroDownforce * 9.81
+  );
 
   if (car.isFlipped && car.grounded) {
     // Inverted roof scrape bleed
@@ -920,6 +936,7 @@ function stepCarPhysicsSingle(
     lateralVel *= Math.exp(-6.0 * dt);
   } else if (car.grounded) {
     if (handbrakeActive) {
+      // Handbrake intentionally locks rear tires for drift initiation (never blocked by ABS/TC)
       car.braking = true;
       const hbRate = absFwdPre > 2.2 ? (throttle > 0.25 ? 0.22 : 0.38) : 0.78;
       const hbDecel = tuned.brakeRate * brakeDamageMult * hbRate * surfaceGrip * waterGripMult;
@@ -943,19 +960,37 @@ function stepCarPhysicsSingle(
               drivetrainTractionBias *
               floodEngineMult *
               Math.min(1.08, surfaceGrip * waterGripMult + 0.12);
-        longAccel = driveCap * throttle;
+        let appliedLong = driveCap * throttle;
+        // Traction Control (TC): trims excess wheelspin torque on low-grip surfaces or aggressive steering
+        if (tcOn && car.gear !== -1 && absFwdPre > 1.5) {
+          const latLoadRatio = Math.min(1, Math.abs(lateralVel) / Math.max(2.5, absFwdPre * 0.45));
+          const steerFactor = Math.abs(car.steerAngle) / Math.max(0.1, spec.maxSteerRad);
+          const tcGripBudget = peakTireAccelG * (0.98 - steerFactor * 0.22 - latLoadRatio * 0.18);
+          if (appliedLong > tcGripBudget) {
+            appliedLong = tcGripBudget + (appliedLong - tcGripBudget) * 0.15;
+            car.telemetry.tcActive = true;
+          }
+        }
+        longAccel = appliedLong;
         car.fuel = Math.max(0, car.fuel - throttle * 0.032 * dt);
       }
     } else if (brakeInput > 0) {
       if (forwardVel > 0.35) {
         car.braking = true;
-        longAccel =
-          -tuned.brakeRate *
+        let rawBrake =
+          tuned.brakeRate *
           brakeDamageMult *
           brakeInput *
           surfaceGrip *
           waterGripMult *
           (0.92 + aeroDownforce * 0.08);
+        // Anti-Lock Braking System (ABS): pulses peak demand to keep wheels near optimal slip & retain steering
+        if (absOn && absFwdPre > 2.2 && rawBrake > peakTireAccelG * 0.94) {
+          const pulse = 0.92 + 0.08 * Math.sin(car.wheelSpin * 2.4 + absFwdPre * 1.3);
+          rawBrake = peakTireAccelG * (0.98 + 0.07 * pulse);
+          car.telemetry.absActive = true;
+        }
+        longAccel = -rawBrake;
       } else {
         longAccel =
           -5.6 * brakeInput * floodEngineMult * engineDamageMult * Math.min(1.0, surfaceGrip * waterGripMult + 0.1);
@@ -1009,10 +1044,14 @@ function stepCarPhysicsSingle(
   const combinedFrictionScale = combinedSlipUtil > 1.0 ? 1 / Math.pow(combinedSlipUtil, 0.38) : 1.0;
 
   const rwdPowerOversteer =
-    spec.drivetrain === 'RWD' && throttle > 0.65 && Math.abs(car.steerAngle) > 0.16 ? 0.72 : 1.0;
+    spec.drivetrain === 'RWD' && throttle > 0.65 && Math.abs(car.steerAngle) > 0.16 && !tcOn
+      ? 0.72
+      : spec.drivetrain === 'RWD' && throttle > 0.65 && Math.abs(car.steerAngle) > 0.16
+        ? 0.88
+        : 1.0;
 
   const baseGrip = tuned.gripFactor * surfaceGrip * waterGripMult * aeroDownforce * combinedFrictionScale;
-  const frontTrailBonus = 1 + brakeInput * (0.42 + 0.18 * spec.driftFactor);
+  const frontTrailBonus = 1 + brakeInput * (0.42 + 0.18 * spec.driftFactor) + (car.telemetry.absActive ? 0.16 : 0);
   const frontGrip =
     baseGrip *
     (0.68 + 0.64 * car.frontLoadFactor) *

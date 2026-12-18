@@ -40,11 +40,14 @@ import {
 } from '../simulation/worldPhysics';
 import {
   DEFAULT_UPGRADES,
+  GRAPHICS_PRESET_CONFIGS,
   VEHICLE_SPECS,
   type CameraMode,
   type GarageCameraPreset,
   type GraphicsQuality,
+  type GraphicsSettings,
   type MissionType,
+  type PerfTelemetry,
   type RegionId,
   type TimeOfDayPreset,
   type TransmissionMode,
@@ -95,6 +98,7 @@ export interface HudSnapshot {
   isFlipped: boolean;
   physicsDebug: boolean;
   telemetry: PhysicsDebugTelemetry;
+  perf: PerfTelemetry;
 }
 
 export interface SceneController {
@@ -212,9 +216,27 @@ export class GameEngine {
   public timeOfDay: TimeOfDayPreset = 'day';
   public weather: WeatherMode = 'clear';
   public quality: GraphicsQuality = 'high';
+  public graphicsSettings: GraphicsSettings = { ...GRAPHICS_PRESET_CONFIGS.high };
   public transmission: TransmissionMode = 'auto';
   public muted = false;
   public volume = 0.85;
+  private showFps = false;
+  private perfFrameCount = 0;
+  private perfAccumSec = 0;
+  private lastPerf: PerfTelemetry = {
+    fps: 0,
+    frameTimeMs: 0,
+    drawCalls: 0,
+    triangles: 0,
+    activeChunks: 0,
+    totalChunks: 0,
+    activeTraffic: 0,
+    activePeds: 0,
+    heapMb: null,
+    geometries: 0,
+    textures: 0,
+    softwareGl: false,
+  };
 
   private gpsWaypoint: { x: number; z: number } | null = null;
   private discoveredCache = new Set<RegionId>(['old_residential']);
@@ -526,35 +548,68 @@ export class GameEngine {
     this.world.transmission = mode;
   }
 
+  public setDriverAssists(absEnabled: boolean, tcEnabled: boolean): void {
+    this.world.absEnabled = absEnabled;
+    this.world.tcEnabled = tcEnabled;
+  }
+
+  public setShowFps(show: boolean): void {
+    this.showFps = show;
+    this.lastHudKey = '';
+  }
+
   public applyQuality(q: GraphicsQuality): void {
-    this.quality = q;
+    const base =
+      q === 'custom' ? this.graphicsSettings : { ...GRAPHICS_PRESET_CONFIGS[q], preset: q };
+    this.applyGraphicsSettings(base);
+  }
+
+  public applyGraphicsSettings(gs: GraphicsSettings): void {
+    this.quality = gs.preset;
+    this.graphicsSettings = { ...gs };
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+
     if (this.isSoftwareGl) {
       this.renderer.setPixelRatio(1);
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
       this.usePostProcessing = false;
-    } else if (q === 'low') {
-      this.renderer.setPixelRatio(1);
-      this.renderer.shadowMap.enabled = false;
-      this.sunLight.castShadow = false;
-      this.usePostProcessing = false;
-    } else if (q === 'medium') {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
-      this.renderer.shadowMap.enabled = true;
-      this.sunLight.castShadow = true;
-      this.usePostProcessing = false;
-    } else if (q === 'high') {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.45));
-      this.renderer.shadowMap.enabled = true;
-      this.sunLight.castShadow = true;
-      this.usePostProcessing = false;
     } else {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
-      this.renderer.shadowMap.enabled = true;
-      this.sunLight.castShadow = true;
-      this.usePostProcessing = Boolean(this.composer);
+      const targetPr = Math.max(0.75, Math.min(dpr, 0.85 + gs.textureQuality * 0.9));
+      this.renderer.setPixelRatio(targetPr);
+
+      const wantShadows = gs.shadowQuality !== 'off';
+      this.renderer.shadowMap.enabled = wantShadows;
+      this.sunLight.castShadow = wantShadows;
+      if (wantShadows) {
+        const size = gs.shadowQuality === 'low' ? 512 : gs.shadowQuality === 'medium' ? 1024 : 2048;
+        if (this.sunLight.shadow.mapSize.x !== size || this.sunLight.shadow.mapSize.y !== size) {
+          this.sunLight.shadow.mapSize.set(size, size);
+          this.sunLight.shadow.map?.dispose();
+          this.sunLight.shadow.map = null;
+        }
+      }
+      this.usePostProcessing = Boolean(gs.postProcessing && this.composer);
     }
-    this.livingAI?.setQuality(q);
+
+    // Dynamic view distance & fog scaling
+    const farDist = Math.max(360, Math.min(1400, gs.viewDistance + 240));
+    if (Math.abs(this.camera.far - farDist) > 10) {
+      this.camera.far = farDist;
+      this.camera.updateProjectionMatrix();
+    }
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.near = Math.max(55, gs.viewDistance * 0.16);
+      this.scene.fog.far = Math.max(260, gs.viewDistance * 0.96);
+    }
+
+    // Reflection & AO lighting response
+    this.scene.environmentIntensity = Math.max(0.15, Math.min(0.95, gs.reflectionQuality));
+    this.hemiLight.intensity = gs.ambientOcclusion ? 0.56 : 0.42;
+
+    this.openWorld?.setVegetationDensity(gs.vegetationDensity);
+    this.livingAI?.setDensity(gs.trafficDensity, gs.npcDensity);
+    this.lastPerf.softwareGl = this.isSoftwareGl;
   }
 
   public swapActiveVehicle(id: VehicleId, cust: VehicleCustomization): void {
@@ -944,8 +999,14 @@ export class GameEngine {
     if (this.phase === 'playing' && !this.garageOpen && !this.mapOpen) {
       const mergedInput = this.inputMgr.sampleMergedInput();
 
-      // Fixed 1/60s simulation accumulator (max 5 substeps prevents slow-motion under 30fps)
-      this.accumulator = Math.min(FIXED_DT * 5, this.accumulator + dt);
+      // Fixed 1/60s simulation accumulator scaled by physicsQuality
+      const maxSubsteps =
+        this.graphicsSettings.physicsQuality === 'balanced'
+          ? 3
+          : this.graphicsSettings.physicsQuality === 'ultra'
+            ? 5
+            : 4;
+      this.accumulator = Math.min(FIXED_DT * maxSubsteps, this.accumulator + dt);
       while (this.accumulator >= FIXED_DT) {
         this.accumulator -= FIXED_DT;
 
@@ -1260,7 +1321,15 @@ export class GameEngine {
     this.courtyard.setGateOpen(this.world.gateOpen);
     this.courtyard.updateFoliage(this.elapsed, activeFocusX, activeFocusZ);
 
-    this.openWorld.update(this.elapsed, activeFocusX, activeFocusZ, this.quality);
+    this.openWorld.update(
+      this.elapsed,
+      activeFocusX,
+      activeFocusZ,
+      this.quality,
+      this.world.mode === 'car' ? this.world.car.vx : 0,
+      this.world.mode === 'car' ? this.world.car.vz : 0,
+      this.graphicsSettings.viewDistance
+    );
 
     // Follow shadow frustum around active focus
     this.sunLight.target.position.set(activeFocusX, activeFocusY, activeFocusZ);
@@ -1320,6 +1389,32 @@ export class GameEngine {
       gpsWaypoint: this.gpsWaypoint,
       regionName: activeRegion.name,
     };
+
+    // Rolling FPS & renderer memory telemetry (sampled at ~2Hz to avoid hot-loop overhead)
+    this.perfFrameCount++;
+    this.perfAccumSec += Math.max(0.0005, rawDt);
+    if (this.perfAccumSec >= 0.5) {
+      const avgSec = this.perfAccumSec / this.perfFrameCount;
+      const chunkStats = this.openWorld.getStreamingStats();
+      const aiStats = this.livingAI?.getStats() ?? { activeTraffic: 0, activePeds: 0 };
+      const perfMem = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory;
+      this.lastPerf = {
+        fps: Math.round(1 / Math.max(0.001, avgSec)),
+        frameTimeMs: Number((avgSec * 1000).toFixed(1)),
+        drawCalls: this.renderer.info.render.calls,
+        triangles: this.renderer.info.render.triangles,
+        activeChunks: chunkStats.activeChunks,
+        totalChunks: chunkStats.totalChunks,
+        activeTraffic: aiStats.activeTraffic,
+        activePeds: aiStats.activePeds,
+        heapMb: perfMem ? Number((perfMem.usedJSHeapSize / 1048576).toFixed(1)) : null,
+        geometries: this.renderer.info.memory.geometries,
+        textures: this.renderer.info.memory.textures,
+        softwareGl: this.isSoftwareGl,
+      };
+      this.perfFrameCount = 0;
+      this.perfAccumSec = 0;
+    }
 
     // Throttled HUD Snapshot (~20Hz max, only when changed)
     this.hudAccumulator += dt;
@@ -1613,6 +1708,9 @@ export class GameEngine {
       car.isFlipped,
       this.physicsDebugVis.isEnabled(),
       this.physicsDebugVis.isEnabled() ? Math.round(car.telemetry.combinedSlipUtil * 100) : 0,
+      car.telemetry.absActive ? 1 : 0,
+      car.telemetry.tcActive ? 1 : 0,
+      this.showFps ? `${this.lastPerf.fps}:${this.lastPerf.drawCalls}:${this.lastPerf.activeChunks}` : '',
     ].join('|');
 
     if (key === this.lastHudKey) return;
@@ -1656,6 +1754,7 @@ export class GameEngine {
         wheelContacts: [...car.telemetry.wheelContacts] as [boolean, boolean, boolean, boolean],
         wheelGroundY: [...car.telemetry.wheelGroundY] as [number, number, number, number],
       },
+      perf: { ...this.lastPerf },
     });
   }
 
@@ -1674,6 +1773,10 @@ export class GameEngine {
     this.envEffects.dispose();
     this.audio.dispose();
     this.composer?.dispose();
+    if (this.scene.environment) {
+      this.scene.environment.dispose();
+      this.scene.environment = null;
+    }
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {
       this.container.removeChild(this.renderer.domElement);
