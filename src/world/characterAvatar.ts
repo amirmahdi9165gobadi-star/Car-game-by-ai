@@ -37,7 +37,10 @@ export function createCharacterAvatar(contactShadowTex: THREE.Texture, isSoftwar
   const beltMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.45, metalness: 0.25 });
   const eyeMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.35 });
 
-  // Torso (Capsule + chest collar + belt)
+  const collarMat = new THREE.MeshStandardMaterial({ color: 0x162b47, roughness: 0.72, metalness: 0.1 });
+  const watchMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.65 });
+
+  // Torso (Capsule + chest collar + lapels + belt)
   const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.34, 6, 12), jacketMat);
   torso.scale.set(1.12, 1.0, 0.72);
   torso.position.set(0, 1.12, 0);
@@ -47,6 +50,12 @@ export function createCharacterAvatar(contactShadowTex: THREE.Texture, isSoftwar
   const teeInsert = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.12, 0.36, 10), teeMat);
   teeInsert.position.set(0, 1.15, 0.08);
   bodyGroup.add(teeInsert);
+
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.028, 6, 12, Math.PI * 1.45), collarMat);
+  collar.rotation.x = Math.PI / 2;
+  collar.rotation.z = -Math.PI * 0.22;
+  collar.position.set(0, 1.35, 0.01);
+  bodyGroup.add(collar);
 
   const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.165, 0.055, 12), beltMat);
   belt.scale.set(1.08, 1.0, 0.74);
@@ -74,13 +83,17 @@ export function createCharacterAvatar(contactShadowTex: THREE.Texture, isSoftwar
   hair.rotation.x = -0.2;
   headPivot.add(hair);
 
+  const nose = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.032, 0.026), skinMat);
+  nose.position.set(0, -0.004, 0.122);
+  headPivot.add(nose);
+
   for (const ex of [-0.042, 0.042]) {
     const eye = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.016, 0.02), eyeMat);
     eye.position.set(ex, 0.016, 0.112);
     headPivot.add(eye);
   }
 
-  // Articulated Arms
+  // Articulated Arms + Wristwatch
   const makeArm = (side: -1 | 1) => {
     const pivot = new THREE.Group();
     pivot.position.set(side * 0.24, 1.32, 0);
@@ -88,6 +101,12 @@ export function createCharacterAvatar(contactShadowTex: THREE.Texture, isSoftwar
     sleeve.position.y = -0.2;
     sleeve.castShadow = !isSoftwareGl;
     pivot.add(sleeve);
+
+    if (side === 1) {
+      const watch = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.028, 10), watchMat);
+      watch.position.y = -0.37;
+      pivot.add(watch);
+    }
 
     const hand = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), skinMat);
     hand.position.y = -0.43;
@@ -135,13 +154,13 @@ export function createCharacterAvatar(contactShadowTex: THREE.Texture, isSoftwar
       root.rotation.y = yaw;
 
       const stridePhase = walkDistance * 3.2;
-      const amp = !grounded ? 0.55 : isMoving ? (isSprinting ? 0.85 : 0.55) : 0.03;
+      const amp = !grounded ? 0.58 : isMoving ? (isSprinting ? 0.85 : 0.55) : 0.03;
       const swing = Math.sin(stridePhase) * amp;
 
-      legL.rotation.x = swing;
-      legR.rotation.x = -swing;
-      armL.rotation.x = -swing * 0.8;
-      armR.rotation.x = swing * 0.8;
+      legL.rotation.x = !grounded ? -0.35 : swing;
+      legR.rotation.x = !grounded ? 0.25 : -swing;
+      armL.rotation.x = !grounded ? -0.95 : -swing * 0.8;
+      armR.rotation.x = !grounded ? -0.85 : swing * 0.8;
 
       const idleBreath = !isMoving && grounded ? Math.sin(performance.now() * 0.0024) * 0.008 : 0;
       bodyGroup.position.y = grounded

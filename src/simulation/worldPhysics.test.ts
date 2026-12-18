@@ -26,6 +26,8 @@ import {
   createInitialWorldState,
   enterCar,
   exitCar,
+  recoverFlippedVehicle,
+  repairVehicle,
   stepCarPhysics,
   stepPlayerMovement,
   toggleCarEntry,
@@ -471,8 +473,8 @@ test('tire lateral-G cornering limit prevents violent spinning at high speed whi
   );
 });
 
-test('all 9 vehicles define valid and mutually distinct engine & horn audio signatures', () => {
-  assert.equal(VEHICLE_ORDER.length, 9);
+test('all 36 vehicles define valid and mutually distinct engine & horn audio signatures', () => {
+  assert.equal(VEHICLE_ORDER.length, 36);
   const signatures = new Set<string>();
   for (const id of VEHICLE_ORDER) {
     const recipe = VEHICLE_AUDIO_RECIPES[id];
@@ -774,6 +776,165 @@ test('riverbed and heavy-rain floodwater apply waterDepth, hydrodynamic drag, an
   floodSaheli.car.z = -120;
   stepCarPhysics(floodSaheli, NO_INPUT, 0.016);
   assert.ok(floodSaheli.car.waterDepth > 0.15, `Saheli bank should flood during heavy_rain (got ${floodSaheli.car.waterDepth.toFixed(2)})`);
+});
+
+test('Pacejka combined-slip friction circle limits combined braking + cornering lateral force and populates telemetry', () => {
+  const coastTurn = createInitialWorldState('ferrari_458');
+  coastTurn.mode = 'car';
+  coastTurn.car.x = 120;
+  coastTurn.car.z = 445;
+  coastTurn.car.yaw = Math.PI / 2;
+  coastTurn.car.speed = 34;
+  coastTurn.car.vx = 34;
+
+  const brakeTurn = createInitialWorldState('ferrari_458');
+  brakeTurn.mode = 'car';
+  brakeTurn.car.x = 120;
+  brakeTurn.car.z = 445;
+  brakeTurn.car.yaw = Math.PI / 2;
+  brakeTurn.car.speed = 34;
+  brakeTurn.car.vx = 34;
+
+  for (let i = 0; i < 12; i++) {
+    stepCarPhysics(coastTurn, { ...NO_INPUT, left: true }, 0.016);
+    stepCarPhysics(brakeTurn, { ...NO_INPUT, backward: true, left: true }, 0.016);
+  }
+
+  assert.ok(
+    brakeTurn.car.telemetry.combinedSlipUtil > coastTurn.car.telemetry.combinedSlipUtil,
+    `Combined braking + steering should increase friction-circle slip utilization (${brakeTurn.car.telemetry.combinedSlipUtil.toFixed(2)} vs ${coastTurn.car.telemetry.combinedSlipUtil.toFixed(2)})`
+  );
+  assert.ok(
+    brakeTurn.car.speed < coastTurn.car.speed - 2.0,
+    `Combined braking should decelerate strongly while cornering (${brakeTurn.car.speed.toFixed(2)} vs ${coastTurn.car.speed.toFixed(2)})`
+  );
+});
+
+test('top-heavy vehicles tip on extreme lateral G and recover cleanly via recoverFlippedVehicle', () => {
+  const busWorld = createInitialWorldState('transit_bus');
+  busWorld.mode = 'car';
+  busWorld.car.x = 120;
+  busWorld.car.z = 445;
+  busWorld.car.yaw = Math.PI / 2;
+  busWorld.car.speed = 34;
+  busWorld.car.vx = 34;
+
+  let maxRoll = 0;
+  for (let i = 0; i < 90; i++) {
+    stepCarPhysics(busWorld, { ...NO_INPUT, forward: true, left: true }, 0.016);
+    if (Math.abs(busWorld.car.rolloverAngle) > maxRoll) {
+      maxRoll = Math.abs(busWorld.car.rolloverAngle);
+    }
+  }
+  assert.ok(maxRoll > 0.45, `Top-heavy bus in extreme 34m/s turn should exhibit significant rollover tilt (got ${maxRoll.toFixed(3)})`);
+
+  // Simulated upside-down recovery
+  busWorld.car.rolloverAngle = Math.PI;
+  busWorld.car.isFlipped = true;
+  recoverFlippedVehicle(busWorld.car);
+  assert.equal(busWorld.car.isFlipped, false);
+  assert.equal(busWorld.car.rolloverAngle, 0);
+});
+
+test('high-speed collisions damage headlights/bumpers and repairVehicle restores full health and optics', () => {
+  const crashWorld = createInitialWorldState('peugeot_405');
+  crashWorld.mode = 'car';
+  crashWorld.car.x = -9.6;
+  crashWorld.car.z = -50;
+  crashWorld.car.yaw = -Math.PI / 2;
+  crashWorld.car.vx = -28;
+  crashWorld.car.vz = 0;
+  crashWorld.car.speed = 28;
+  const wall = [{ id: 'test-barrier', minX: -14, maxX: -12, minZ: -56, maxZ: -44 }];
+
+  for (let i = 0; i < 12; i++) {
+    stepCarPhysics(crashWorld, { ...NO_INPUT, forward: true }, 0.016, wall);
+  }
+
+  assert.ok(crashWorld.car.health < 92, `Expected impact health loss (got ${crashWorld.car.health})`);
+  assert.ok(crashWorld.car.damageParts.frontBumperDent > 0.05, 'Frontal crash should dent front bumper');
+  assert.ok(
+    crashWorld.car.damageParts.headlightLBroken || crashWorld.car.damageParts.headlightRBroken,
+    'High-speed frontal crash should break at least one headlight'
+  );
+
+  repairVehicle(crashWorld.car);
+  assert.equal(crashWorld.car.health, 100);
+  assert.equal(crashWorld.car.damageParts.frontBumperDent, 0);
+  assert.equal(crashWorld.car.damageParts.headlightLBroken, false);
+  assert.equal(crashWorld.car.damageParts.headlightRBroken, false);
+});
+
+test('bidirectional DynamicPropCollider interaction transfers momentum to struck street props', () => {
+  const propWorld = createInitialWorldState('executive_suv');
+  propWorld.mode = 'car';
+  propWorld.car.x = 120;
+  propWorld.car.z = 445;
+  propWorld.car.yaw = 0;
+  propWorld.car.speed = 20;
+  propWorld.car.vz = 20;
+
+  let hitVx = 0;
+  let hitVz = 0;
+  let hitLift = 0;
+  stepCarPhysics(
+    propWorld,
+    { ...NO_INPUT, forward: true },
+    0.016,
+    [],
+    [],
+    DEFAULT_UPGRADES,
+    [],
+    [
+      {
+        id: 'cone-test-1',
+        x: 120,
+        y: 0,
+        z: 447.5,
+        radius: 0.45,
+        height: 0.9,
+        massKg: 28,
+        vx: 0,
+        vz: 0,
+        onImpact: (ivx, ivz, liftVy) => {
+          hitVx = ivx;
+          hitVz = ivz;
+          hitLift = liftVy;
+        },
+      },
+    ]
+  );
+
+  assert.ok(hitVz > 5, `Struck prop should receive strong forward impulse (got vz=${hitVz.toFixed(2)}, vx=${hitVx.toFixed(2)})`);
+  assert.ok(hitLift > 0.5, `Struck prop should receive upward bounce lift (got ${hitLift.toFixed(2)})`);
+});
+
+test('physics simulation remains consistent across 30fps, 60fps, and 120fps frame rates', () => {
+  const runFor2s = (dt: number) => {
+    const w = createInitialWorldState('peugeot_405');
+    w.mode = 'car';
+    w.car.x = 120;
+    w.car.z = 445;
+    w.car.yaw = Math.PI / 2;
+    const steps = Math.round(2.0 / dt);
+    for (let i = 0; i < steps; i++) {
+      stepCarPhysics(w, { ...NO_INPUT, forward: true }, dt);
+    }
+    return { dist: w.car.x - 120, speed: w.car.speed };
+  };
+
+  const r30 = runFor2s(1 / 30);
+  const r60 = runFor2s(1 / 60);
+  const r120 = runFor2s(1 / 120);
+
+  assert.ok(
+    Math.abs(r30.dist - r60.dist) < 1.5 && Math.abs(r60.dist - r120.dist) < 1.0,
+    `2s distance should converge across frame rates (30fps=${r30.dist.toFixed(2)}m, 60fps=${r60.dist.toFixed(2)}m, 120fps=${r120.dist.toFixed(2)}m)`
+  );
+  assert.ok(
+    Math.abs(r30.speed - r60.speed) < 1.0 && Math.abs(r60.speed - r120.speed) < 0.6,
+    `2s final speed should converge across frame rates (30fps=${r30.speed.toFixed(2)}, 60fps=${r60.speed.toFixed(2)}, 120fps=${r120.speed.toFixed(2)})`
+  );
 });
 
 

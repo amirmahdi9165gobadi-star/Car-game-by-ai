@@ -2,10 +2,14 @@ import { useState } from 'react';
 import { getUpgradeCost, getUpgradedVehicleStats } from '../engine/saveSystem';
 import {
   DEFAULT_UPGRADES,
+  FINISH_PRESETS,
   PAINT_PRESETS,
   RIM_PRESETS,
+  SPOILER_PRESETS,
   VEHICLE_ORDER,
   VEHICLE_SPECS,
+  type GarageCameraPreset,
+  type VehicleCategory,
   type VehicleCustomization,
   type VehicleId,
   type VehicleUpgrades,
@@ -17,14 +21,45 @@ interface GarageModalProps {
   selectedVehicle: VehicleId;
   customization: VehicleCustomization;
   upgrades: VehicleUpgrades;
+  cameraPreset: GarageCameraPreset;
+  vehicleHealth?: number;
+  onChangeCameraPreset: (preset: GarageCameraPreset) => void;
   onSelectVehicle: (id: VehicleId) => void;
   onBuyVehicle: (id: VehicleId) => void;
   onChangeCustomization: (cust: VehicleCustomization) => void;
   onPurchaseUpgrade: (part: keyof VehicleUpgrades) => void;
+  onRepairVehicle?: () => void;
   onClose: () => void;
 }
 
 type GarageTab = 'vehicles' | 'paint' | 'tuning';
+type CategoryFilter = 'all' | 'supercar' | 'racing' | 'sports' | 'sedan_classic' | 'suv_offroad' | 'service' | 'motorcycle';
+
+const CAMERA_PRESETS: { id: GarageCameraPreset; label: string }[] = [
+  { id: 'orbit', label: '۳۶۰°' },
+  { id: 'front', label: 'جلو' },
+  { id: 'rear', label: 'عقب' },
+  { id: 'side', label: 'بغل' },
+  { id: 'interior', label: 'کابین' },
+];
+
+const CATEGORY_FILTERS: { id: CategoryFilter; label: string }[] = [
+  { id: 'all', label: `همه (${VEHICLE_ORDER.length})` },
+  { id: 'supercar', label: 'سوپراسپرت' },
+  { id: 'racing', label: 'مسابقه‌ای' },
+  { id: 'sports', label: 'اسپرت' },
+  { id: 'sedan_classic', label: 'سدان و کلاسیک' },
+  { id: 'suv_offroad', label: 'آفرود و SUV' },
+  { id: 'service', label: 'خدماتی' },
+  { id: 'motorcycle', label: 'موتور' },
+];
+
+function matchesCategory(cat: VehicleCategory, filter: CategoryFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'sedan_classic') return cat === 'sedan' || cat === 'classic';
+  if (filter === 'suv_offroad') return cat === 'suv' || cat === 'offroad';
+  return cat === filter;
+}
 
 const UPGRADE_PARTS: { key: keyof VehicleUpgrades; label: string; desc: string }[] = [
   { key: 'engineLevel', label: 'پیشرانه و توربو', desc: '+۱۱٪ شتاب و +۷.۵٪ حداکثر سرعت در هر سطح' },
@@ -40,27 +75,35 @@ export function GarageModal({
   selectedVehicle,
   customization,
   upgrades,
+  cameraPreset,
+  vehicleHealth = 100,
+  onChangeCameraPreset,
   onSelectVehicle,
   onBuyVehicle,
   onChangeCustomization,
   onPurchaseUpgrade,
+  onRepairVehicle,
   onClose,
 }: GarageModalProps) {
   const [tab, setTab] = useState<GarageTab>('vehicles');
+  const [catFilter, setCatFilter] = useState<CategoryFilter>('all');
   const activeSpec = VEHICLE_SPECS[selectedVehicle];
   const tunedStats = getUpgradedVehicleStats(selectedVehicle, upgrades ?? DEFAULT_UPGRADES);
+  const filteredVehicles = VEHICLE_ORDER.filter((vid) =>
+    matchesCategory(VEHICLE_SPECS[vid].category, catFilter)
+  );
 
   return (
     <div
       data-testid="garage-modal"
-      className="pointer-events-auto fixed inset-x-3 bottom-3 sm:inset-x-auto sm:right-5 sm:top-20 sm:bottom-auto sm:w-[420px] z-30 rounded-2xl border border-white/15 p-4 text-right shadow-2xl max-h-[78vh] overflow-y-auto"
-      style={{ backgroundColor: 'rgba(18, 22, 28, 0.95)' }}
+      className="pointer-events-auto fixed inset-x-3 bottom-3 sm:inset-x-auto sm:right-5 sm:top-20 sm:bottom-auto sm:w-[440px] z-30 rounded-2xl border border-white/15 p-4 text-right shadow-2xl max-h-[80vh] overflow-y-auto"
+      style={{ backgroundColor: 'rgba(18, 22, 28, 0.96)' }}
     >
-      <div className="flex items-center justify-between mb-3 pb-2.5 border-b border-white/10">
+      <div className="flex items-center justify-between mb-2.5 pb-2.5 border-b border-white/10">
         <div>
           <h2 className="text-base sm:text-lg font-extrabold text-white">نمایشگاه و گاراژ تایتان</h2>
           <div className="text-[11px] font-bold text-[#f5c451] tabular-nums">
-            موجودی حساب: {credits.toLocaleString()} سکه
+            موجودی حساب: {credits.toLocaleString()} سکه · {ownedVehicles.length}/{VEHICLE_ORDER.length} خودرو
           </div>
         </div>
         <button
@@ -73,12 +116,34 @@ export function GarageModal({
         </button>
       </div>
 
+      {/* Camera Angle Presets */}
+      <div className="flex items-center gap-1 mb-3">
+        <span className="text-[10px] font-bold text-[#94a3b8] shrink-0 ml-1">زاویه دوربین:</span>
+        <div className="grid grid-cols-5 gap-1 flex-1">
+          {CAMERA_PRESETS.map((cam) => (
+            <button
+              key={cam.id}
+              type="button"
+              data-testid={`garage-cam-${cam.id}`}
+              onClick={() => onChangeCameraPreset(cam.id)}
+              className={`py-1 rounded-md text-[10px] font-bold border cursor-pointer ${
+                cameraPreset === cam.id
+                  ? 'border-[#f5c451] bg-[#f5c451]/20 text-[#f5c451]'
+                  : 'border-white/10 bg-[#1a2028] text-[#cbd5e1] hover:bg-[#262e38]'
+              }`}
+            >
+              {cam.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {/* Section Tabs */}
       <div className="grid grid-cols-3 gap-1.5 mb-3">
         {(
           [
-            { id: 'vehicles', label: 'ناوگان (۹)' },
-            { id: 'paint', label: 'رنگ و رینگ' },
+            { id: 'vehicles', label: `ناوگان (${VEHICLE_ORDER.length})` },
+            { id: 'paint', label: 'رنگ، رینگ و بال' },
             { id: 'tuning', label: 'ارتقا فنی' },
           ] as { id: GarageTab; label: string }[]
         ).map((t) => (
@@ -103,7 +168,7 @@ export function GarageModal({
         <div className="flex items-center justify-between text-xs mb-1">
           <span className="font-extrabold text-white">{activeSpec.name}</span>
           <span className="text-[11px] font-bold text-[#38bdf8]">
-            {tunedStats.horsepower} HP · {activeSpec.drivetrain}
+            {tunedStats.horsepower} HP · {activeSpec.drivetrain} · {activeSpec.massKg}kg
           </span>
         </div>
 
@@ -116,7 +181,7 @@ export function GarageModal({
         <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
           <div
             className="h-full bg-[#1fb8c9]"
-            style={{ width: `${Math.min(100, (tunedStats.topSpeedMs / 82) * 100)}%` }}
+            style={{ width: `${Math.min(100, (tunedStats.topSpeedMs / 86) * 100)}%` }}
           />
         </div>
 
@@ -127,75 +192,107 @@ export function GarageModal({
         <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
           <div
             className="h-full bg-[#f5c451]"
-            style={{ width: `${Math.min(100, (11 - tunedStats.zeroToHundredSec) * 11)}%` }}
+            style={{ width: `${Math.min(100, Math.max(12, (12 - tunedStats.zeroToHundredSec) * 10))}%` }}
           />
         </div>
 
-        <div className="flex justify-between text-[11px]">
-          <span className="text-[#94a3b8]">فرمان‌پذیری و آفرود</span>
+        <div className="flex justify-between items-center text-[11px]">
+          <span className="text-[#94a3b8]">فرمان‌پذیری / آفرود</span>
           <span className="font-bold text-white tabular-nums">
             {tunedStats.handlingScore}% / {Math.round(tunedStats.offroadCapability * 100)}%
           </span>
         </div>
+
+        {vehicleHealth < 99 && onRepairVehicle && (
+          <button
+            type="button"
+            data-testid="garage-repair-btn"
+            onClick={onRepairVehicle}
+            className="w-full mt-1 py-1.5 rounded-lg text-xs font-bold bg-[#10b981] text-[#052e16] hover:bg-[#34d399] cursor-pointer"
+          >
+            تعمیر کامل بدنه و چراغ‌ها (سلامت فعلی: {vehicleHealth}%)
+          </button>
+        )}
       </div>
 
       {tab === 'vehicles' && (
-        <div className="space-y-2">
-          {VEHICLE_ORDER.map((vid) => {
-            const spec = VEHICLE_SPECS[vid];
-            const owned = ownedVehicles.includes(vid);
-            const active = vid === selectedVehicle;
-            const canAfford = credits >= spec.price;
-
-            return (
-              <div
-                key={vid}
-                className={`rounded-xl p-2.5 border transition-colors ${
-                  active
-                    ? 'border-[#1fb8c9] bg-[#1fb8c9]/14'
-                    : 'border-white/10 bg-[#1e242c]'
+        <div className="space-y-2.5">
+          {/* Category Filters */}
+          <div className="flex flex-wrap gap-1">
+            {CATEGORY_FILTERS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                data-testid={`garage-filter-${f.id}`}
+                onClick={() => setCatFilter(f.id)}
+                className={`px-2 py-1 rounded-md text-[10px] font-bold border cursor-pointer ${
+                  catFilter === f.id
+                    ? 'border-[#1fb8c9] bg-[#1fb8c9]/20 text-[#5ce1f0]'
+                    : 'border-white/10 bg-[#1a2028] text-[#94a3b8] hover:text-white'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-extrabold text-white">{spec.name}</div>
-                    <div className="text-[10px] text-[#94a3b8]">
-                      {spec.categoryLabel} · {spec.horsepower} HP · {spec.drivetrain}
+                {f.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="space-y-2 max-h-[38vh] overflow-y-auto pl-0.5">
+            {filteredVehicles.map((vid) => {
+              const spec = VEHICLE_SPECS[vid];
+              const owned = ownedVehicles.includes(vid);
+              const active = vid === selectedVehicle;
+              const canAfford = credits >= spec.price;
+
+              return (
+                <div
+                  key={vid}
+                  className={`rounded-xl p-2.5 border transition-colors ${
+                    active
+                      ? 'border-[#1fb8c9] bg-[#1fb8c9]/14'
+                      : 'border-white/10 bg-[#1e242c]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-extrabold text-white">{spec.name}</div>
+                      <div className="text-[10px] text-[#94a3b8]">
+                        {spec.categoryLabel} · {spec.horsepower} HP · {spec.drivetrain}
+                      </div>
                     </div>
+                    {owned ? (
+                      <button
+                        type="button"
+                        data-testid={`select-vehicle-${vid}`}
+                        onClick={() => onSelectVehicle(vid)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer shrink-0 ${
+                          active
+                            ? 'bg-[#1fb8c9] text-[#0d1418]'
+                            : 'bg-[#2c3440] text-white hover:bg-[#3a4454]'
+                        }`}
+                      >
+                        {active ? 'انتخاب‌شده' : 'سوار شدن'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!canAfford}
+                        data-testid={`buy-vehicle-${vid}`}
+                        onClick={() => onBuyVehicle(vid)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 ${
+                          canAfford
+                            ? 'bg-[#f5c451] text-[#14181e] hover:bg-[#fbd16b] cursor-pointer'
+                            : 'bg-[#252b34] text-[#64748b] cursor-not-allowed'
+                        }`}
+                      >
+                        خرید ({spec.price.toLocaleString()})
+                      </button>
+                    )}
                   </div>
-                  {owned ? (
-                    <button
-                      type="button"
-                      data-testid={`select-vehicle-${vid}`}
-                      onClick={() => onSelectVehicle(vid)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer shrink-0 ${
-                        active
-                          ? 'bg-[#1fb8c9] text-[#0d1418]'
-                          : 'bg-[#2c3440] text-white hover:bg-[#3a4454]'
-                      }`}
-                    >
-                      {active ? 'انتخاب‌شده' : 'سوار شدن'}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={!canAfford}
-                      data-testid={`buy-vehicle-${vid}`}
-                      onClick={() => onBuyVehicle(vid)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 ${
-                        canAfford
-                          ? 'bg-[#f5c451] text-[#14181e] hover:bg-[#fbd16b] cursor-pointer'
-                          : 'bg-[#252b34] text-[#64748b] cursor-not-allowed'
-                      }`}
-                    >
-                      خرید ({spec.price.toLocaleString()})
-                    </button>
-                  )}
+                  <div className="text-[11px] text-[#9aa6b2] mt-1">{spec.subtitle}</div>
                 </div>
-                <div className="text-[11px] text-[#9aa6b2] mt-1">{spec.subtitle}</div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -203,7 +300,7 @@ export function GarageModal({
         <div className="space-y-4">
           <div>
             <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-bold text-[#cbd5e1]">رنگ بدنه و پوشش رنگ</span>
+              <span className="text-xs font-bold text-[#cbd5e1]">رنگ بدنه خودرو</span>
               <input
                 type="color"
                 aria-label="رنگ دلخواه"
@@ -218,7 +315,7 @@ export function GarageModal({
               {PAINT_PRESETS.map((p) => {
                 const active =
                   customization.paintColor.toLowerCase() === p.color.toLowerCase() &&
-                  Math.abs(customization.roughness - p.roughness) < 0.08;
+                  (customization.finishStyle ?? 'gloss') === p.finishStyle;
                 return (
                   <button
                     key={p.name}
@@ -230,6 +327,7 @@ export function GarageModal({
                         metalness: p.metalness,
                         roughness: p.roughness,
                         clearcoat: p.clearcoat,
+                        finishStyle: p.finishStyle,
                       })
                     }
                     className={`rounded-lg p-1.5 border text-center cursor-pointer transition-transform active:scale-95 ${
@@ -248,16 +346,59 @@ export function GarageModal({
             </div>
           </div>
 
+          {/* Paint Finish Presets */}
           <div>
-            <div className="text-xs font-bold text-[#cbd5e1] mb-2">رنگ رینگ چرخ‌ها</div>
+            <div className="text-xs font-bold text-[#cbd5e1] mb-1.5">نوع پوشش رنگ</div>
             <div className="grid grid-cols-4 gap-1.5">
+              {FINISH_PRESETS.map((f) => {
+                const active = (customization.finishStyle ?? 'gloss') === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    data-testid={`finish-${f.id}`}
+                    onClick={() =>
+                      onChangeCustomization({
+                        ...customization,
+                        finishStyle: f.id,
+                        metalness: f.metalness,
+                        roughness: f.roughness,
+                        clearcoat: f.clearcoat,
+                      })
+                    }
+                    className={`rounded-lg py-1.5 px-1.5 border text-[10px] font-bold cursor-pointer ${
+                      active
+                        ? 'border-[#1fb8c9] bg-[#1fb8c9]/20 text-white'
+                        : 'border-white/10 bg-[#1c222a] text-[#cbd5e1]'
+                    }`}
+                  >
+                    {f.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Rim Presets */}
+          <div>
+            <div className="text-xs font-bold text-[#cbd5e1] mb-1.5">مدل و رنگ رینگ چرخ‌ها</div>
+            <div className="grid grid-cols-2 gap-1.5">
               {RIM_PRESETS.map((r) => {
-                const active = customization.rimColor.toLowerCase() === r.color.toLowerCase();
+                const active =
+                  (customization.rimStyle ?? 'stock') === r.style &&
+                  customization.rimColor.toLowerCase() === r.color.toLowerCase();
                 return (
                   <button
                     key={r.name}
                     type="button"
-                    onClick={() => onChangeCustomization({ ...customization, rimColor: r.color })}
+                    data-testid={`rim-${r.style}`}
+                    onClick={() =>
+                      onChangeCustomization({
+                        ...customization,
+                        rimColor: r.color,
+                        rimStyle: r.style,
+                      })
+                    }
                     className={`rounded-lg py-1.5 px-2 border text-[11px] font-semibold cursor-pointer flex items-center justify-center gap-1.5 ${
                       active
                         ? 'border-[#1fb8c9] bg-[#1fb8c9]/15 text-white'
@@ -269,6 +410,33 @@ export function GarageModal({
                       style={{ backgroundColor: r.color }}
                     />
                     <span>{r.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Spoiler Style Presets */}
+          <div>
+            <div className="text-xs font-bold text-[#cbd5e1] mb-1.5">بال عقب آیرودینامیک</div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {SPOILER_PRESETS.map((s) => {
+                const active = (customization.spoilerStyle ?? 'none') === s.id;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    data-testid={`spoiler-${s.id}`}
+                    onClick={() =>
+                      onChangeCustomization({ ...customization, spoilerStyle: s.id })
+                    }
+                    className={`rounded-lg py-1.5 px-2 border text-[10px] font-bold cursor-pointer ${
+                      active
+                        ? 'border-[#f5c451] bg-[#f5c451]/20 text-[#f5c451]'
+                        : 'border-white/10 bg-[#1c222a] text-[#cbd5e1]'
+                    }`}
+                  >
+                    {s.name}
                   </button>
                 );
               })}

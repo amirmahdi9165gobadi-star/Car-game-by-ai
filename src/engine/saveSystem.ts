@@ -65,6 +65,9 @@ export function getDefaultCustomization(id: VehicleId): VehicleCustomization {
     clearcoat: 1.0,
     metalness: 0.64,
     roughness: 0.18,
+    finishStyle: 'gloss',
+    rimStyle: 'stock',
+    spoilerStyle: 'none',
   };
 }
 

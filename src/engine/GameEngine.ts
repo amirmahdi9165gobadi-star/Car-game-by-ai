@@ -5,6 +5,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { CourtyardAudio } from '../audio/carAudio';
 import type { MinimapTelemetry } from '../components/Minimap';
+import { PhysicsDebugVisualizer } from '../physics/physicsDebug';
 import { RapierPropWorld, WORLD_DYNAMIC_PROPS } from '../physics/rapierWorld';
 import { buildCourtyard } from '../scene/buildCourtyard';
 import { createEnvironmentEffects, createOutdoorEnvironmentTexture } from '../scene/environmentEffects';
@@ -28,16 +29,20 @@ import {
   createInitialWorldState,
   findNearestEnterableVehicle,
   isNearGate,
+  recoverFlippedVehicle,
+  repairVehicle,
   stepCarPhysics,
   stepPlayerMovement,
   toggleCarEntry,
   type InputState,
+  type PhysicsDebugTelemetry,
   type PlayMode,
 } from '../simulation/worldPhysics';
 import {
   DEFAULT_UPGRADES,
   VEHICLE_SPECS,
   type CameraMode,
+  type GarageCameraPreset,
   type GraphicsQuality,
   type MissionType,
   type RegionId,
@@ -87,6 +92,9 @@ export interface HudSnapshot {
   missionElapsedSec: number;
   missionBestRaceSec: number | null;
   gpsWaypoint: { x: number; z: number } | null;
+  isFlipped: boolean;
+  physicsDebug: boolean;
+  telemetry: PhysicsDebugTelemetry;
 }
 
 export interface SceneController {
@@ -99,6 +107,10 @@ export interface SceneController {
   toggleSiren: () => void;
   setHorn: (active: boolean) => void;
   resetWorld: () => void;
+  recoverFlip: () => void;
+  repairActiveVehicle: () => void;
+  togglePhysicsDebug: () => void;
+  setGarageCameraPreset: (preset: GarageCameraPreset) => void;
   startMission: (type: MissionType) => void;
   setGpsWaypoint: (pos: { x: number; z: number } | null) => void;
   teleportTo: (x: number, z: number, yaw?: number) => void;
@@ -181,6 +193,7 @@ export class GameEngine {
   private readonly envEffects;
   private readonly audio = new CourtyardAudio();
   private readonly rapierWorld: RapierPropWorld;
+  private readonly physicsDebugVis: PhysicsDebugVisualizer;
 
   private loadedAssets: LoadedVehicleAssets | null = null;
   private livingAI: LivingWorldAIManager | null = null;
@@ -195,6 +208,7 @@ export class GameEngine {
   public phase: GamePhase = 'title';
   public garageOpen = false;
   public mapOpen = false;
+  public garageCameraPreset: GarageCameraPreset = 'orbit';
   public timeOfDay: TimeOfDayPreset = 'day';
   public weather: WeatherMode = 'clear';
   public quality: GraphicsQuality = 'high';
@@ -347,6 +361,9 @@ export class GameEngine {
     this.scene.add(this.rapierWorld.root);
     this.rapierWorld.init(WORLD_DYNAMIC_PROPS).catch(() => {});
 
+    this.physicsDebugVis = new PhysicsDebugVisualizer();
+    this.scene.add(this.physicsDebugVis.root);
+
     this.inputMgr = new InputManager(this.renderer.domElement, {
       isPlaying: () => this.phase === 'playing' && !this.garageOpen && !this.mapOpen,
       isCarMode: () => this.world.mode === 'car',
@@ -360,6 +377,8 @@ export class GameEngine {
       onToggleMap: () => this.cb.onToggleMap(),
       onHornChange: (a) => this.audio.setHorn(a),
       onResetWorld: () => this.resetWorld(),
+      onRecoverFlip: () => this.doRecoverFlip(),
+      onTogglePhysicsDebug: () => this.togglePhysicsDebug(),
       onPause: () => this.cb.onPhaseRequestPause(),
       onPointerLook: (dx, dy, isTouch) => this.handlePointerLook(dx, dy, isTouch),
       onWheelZoom: (deltaY) => this.handleWheelZoom(deltaY),
@@ -440,6 +459,10 @@ export class GameEngine {
       toggleSiren: () => this.doToggleSiren(),
       setHorn: (a) => this.audio.setHorn(a),
       resetWorld: () => this.resetWorld(),
+      recoverFlip: () => this.doRecoverFlip(),
+      repairActiveVehicle: () => this.doRepairActiveVehicle(),
+      togglePhysicsDebug: () => this.togglePhysicsDebug(),
+      setGarageCameraPreset: (p) => this.setGarageCameraPreset(p),
       startMission: (t) => this.doStartMission(t),
       setGpsWaypoint: (pos) => {
         this.gpsWaypoint = pos;
@@ -453,6 +476,33 @@ export class GameEngine {
       setAnalogSteer: (x) => this.inputMgr.setAnalogSteer(x),
       setAnalogThrottle: (z) => this.inputMgr.setAnalogThrottle(z),
     };
+  }
+
+  public setGarageCameraPreset(preset: GarageCameraPreset): void {
+    this.garageCameraPreset = preset;
+  }
+
+  public togglePhysicsDebug(): void {
+    const next = !this.physicsDebugVis.isEnabled();
+    this.physicsDebugVis.setEnabled(next);
+    this.lastHudKey = '';
+    this.showToast(next ? 'حالت دیباگ فیزیک فعال شد [F9]' : 'حالت دیباگ فیزیک خاموش شد');
+  }
+
+  public doRecoverFlip(): void {
+    if (this.world.mode !== 'car') return;
+    recoverFlippedVehicle(this.world.car);
+    this.audio.playClick();
+    this.lastHudKey = '';
+    this.showToast('خودرو به حالت عادی بازگردانده شد');
+  }
+
+  public doRepairActiveVehicle(): void {
+    repairVehicle(this.world.car);
+    this.vehicleRigs[this.world.activeVehicleIndex]?.setDamageState?.(this.world.car.damageParts, 100);
+    this.audio.playCheckpointChime();
+    this.lastHudKey = '';
+    this.showToast('تعمیر کامل بدنه، چراغ‌ها و سیستم تعلیق انجام شد');
   }
 
   public setAudioSettings(muted: boolean, volume: number): void {
@@ -609,6 +659,7 @@ export class GameEngine {
       this.audio.playDoorSound(false);
       this.audio.setVehicleAudio(this.world.selectedVehicle, VEHICLE_SPECS[this.world.selectedVehicle].engineProfile);
       this.audio.startEngine();
+      this.chaseYaw = this.world.car.yaw;
       this.cabinLookYaw = 0;
       this.cabinLookPitch = -0.05;
       if (this.world.activeVehicleIndex !== prevIdx) {
@@ -654,10 +705,18 @@ export class GameEngine {
   }
 
   private doToggleSiren(): void {
-    if (this.world.selectedVehicle !== 'police_interceptor') return;
+    const id = this.world.selectedVehicle;
+    if (
+      id !== 'police_interceptor' &&
+      id !== 'patrol_cruiser' &&
+      id !== 'ambulance_rescue' &&
+      id !== 'kenney_firetruck'
+    ) {
+      return;
+    }
     this.world.car.sirenOn = !this.world.car.sirenOn;
     this.audio.playClick();
-    this.showToast(this.world.car.sirenOn ? 'آژیر خودرو پلیس روشن شد' : 'آژیر خاموش شد');
+    this.showToast(this.world.car.sirenOn ? 'آژیر اضطراری روشن شد' : 'آژیر خاموش شد');
   }
 
   private snapCameraBehindCar(): void {
@@ -786,6 +845,7 @@ export class GameEngine {
     this.mission = createMissionState('free_roam');
     this.openWorld.setCheckpoint(null);
     this.gpsWaypoint = null;
+    this.chaseYaw = this.world.car.yaw;
     this.cabinLookYaw = 0;
     this.cabinLookPitch = -0.05;
 
@@ -914,6 +974,9 @@ export class GameEngine {
 
         const trafficList = this.livingAI ? this.livingAI.getActiveTraffic() : [];
         const pedList = this.livingAI ? this.livingAI.getActivePedestrians() : [];
+        const dynFocusX = this.world.mode === 'car' ? this.world.car.x : this.world.player.x;
+        const dynFocusZ = this.world.mode === 'car' ? this.world.car.z : this.world.player.z;
+        const dynamicProps = this.rapierWorld.getActiveColliders(dynFocusX, dynFocusZ);
 
         if (this.world.mode === 'foot') {
           if (this.inputMgr.lookTurn.left) this.world.player.yaw += 2.1 * FIXED_DT;
@@ -925,7 +988,8 @@ export class GameEngine {
             FIXED_DT,
             this.openWorld.colliderGrid,
             trafficList,
-            pedList
+            pedList,
+            dynamicProps
           );
 
           if (this.world.player.walkDistance - this.lastStepDist >= 1.15) {
@@ -941,7 +1005,8 @@ export class GameEngine {
           this.openWorld.colliderGrid,
           trafficList,
           activeUpgrades,
-          pedList
+          pedList,
+          dynamicProps
         );
 
         if (this.world.lastCrashIntensity > 0.08) {
@@ -961,6 +1026,12 @@ export class GameEngine {
 
       // Step Rapier3D dynamic props once per rendered frame (never inside substep loop)
       this.rapierWorld.step(this.world.car.x, this.world.car.y, this.world.car.z, this.world.car.yaw);
+
+      // Developer Physics Debug Overlay update (no-op when disabled)
+      if (this.physicsDebugVis.isEnabled()) {
+        const dbgProps = this.rapierWorld.getActiveColliders(this.world.car.x, this.world.car.z);
+        this.physicsDebugVis.update(this.world.car, this.openWorld.colliderGrid, dbgProps);
+      }
 
       // Audio updates at render rate (engine harmonics, surface roadbed, turbo BOV & siren)
       this.audio.updateDrivingAudio({
@@ -1017,10 +1088,11 @@ export class GameEngine {
               this.audio.playCheckpointChime();
               this.showToast(`سوخت‌گیری کامل در ${st.name}`);
             } else if (st.kind === 'garage' && this.world.car.health < 99) {
-              this.world.car.health = 100;
+              repairVehicle(this.world.car);
+              this.vehicleRigs[this.world.activeVehicleIndex]?.setDamageState?.(this.world.car.damageParts, 100);
               this.refuelCooldown = 4.0;
               this.audio.playCheckpointChime();
-              this.showToast(`تعمیر کامل بدنه در ${st.name}`);
+              this.showToast(`تعمیر کامل بدنه و چراغ‌ها در ${st.name}`);
             }
             break;
           }
@@ -1099,8 +1171,16 @@ export class GameEngine {
         activeCarRenderYaw = ryaw;
       }
 
-      rig.root.position.set(rx, ry, rz);
+      const specRig = VEHICLE_SPECS[v.vehicleId];
+      const rollRise =
+        Math.abs(v.rolloverAngle) > 0.002
+          ? Math.abs(Math.sin(v.rolloverAngle)) * specRig.halfWidth * 0.65 +
+            (1 - Math.cos(v.rolloverAngle)) * 0.25
+          : 0;
+      rig.root.rotation.order = 'YXZ';
+      rig.root.position.set(rx, ry + rollRise, rz);
       rig.root.rotation.y = ryaw;
+      rig.root.rotation.z = v.rolloverAngle;
       rig.setDoorOpen(v.doorOpen);
       rig.setSteerAngle(v.steerAngle);
       rig.setWheelSpin(v.wheelSpin);
@@ -1108,7 +1188,8 @@ export class GameEngine {
       rig.setReversing(v.reversing);
       rig.setBodySpring(v.pitch + v.pitchSpring, v.roll + v.rollSpring, v.suspHeave);
       rig.setWheelCompression?.(v.wheelCompress);
-      rig.setSpeedRatio?.(Math.min(1, Math.abs(v.speed) / VEHICLE_SPECS[v.vehicleId].topSpeedMs));
+      rig.setDamageState?.(v.damageParts, v.health);
+      rig.setSpeedRatio?.(Math.min(1, Math.abs(v.speed) / specRig.topSpeedMs));
       rig.setSiren?.(v.sirenOn, this.elapsed);
     }
 
@@ -1291,21 +1372,54 @@ export class GameEngine {
       this.camera.position.lerp(_camTargetPos, 1 - Math.exp(-3.5 * dt));
       this.camera.lookAt(_camTargetLook);
     } else if (this.garageOpen) {
-      const showcaseAngle = carYaw + this.orbitYaw + this.elapsed * 0.12;
-      const showDist = Math.max(5.4, spec.halfLength * 2.45);
-      _rayOrigin.set(carFx, carFy + (spec.category === 'suv' || spec.category === 'offroad' ? 0.92 : 0.72), carFz);
-      _camTargetPos.set(
-        carFx + Math.sin(showcaseAngle) * showDist,
-        carFy + 1.52 + Math.sin(this.orbitPitch) * 0.9,
-        carFz + Math.cos(showcaseAngle) * showDist
-      );
-      this.pullCameraInFromWalls(_rayOrigin, _camTargetPos, 2.5);
-      this.camera.position.lerp(_camTargetPos, 1 - Math.exp(-14 * dt));
-      // Offset look target gently right-of-car so car sits cleanly in the left showcase space beside GarageModal
-      const rightX = Math.cos(showcaseAngle) * 0.65;
-      const rightZ = -Math.sin(showcaseAngle) * 0.65;
-      _camTargetLook.set(_rayOrigin.x + rightX, _rayOrigin.y, _rayOrigin.z + rightZ);
-      this.camera.lookAt(_camTargetLook);
+      const showDist = Math.max(6.4, spec.halfLength * 2.9);
+      const midY = spec.category === 'suv' || spec.category === 'offroad' || spec.category === 'service' ? 0.96 : 0.72;
+      _rayOrigin.set(carFx, carFy + midY, carFz);
+      if (this.garageCameraPreset === 'interior') {
+        targetFov = 66;
+        const sin = Math.sin(carYaw);
+        const cos = Math.cos(carYaw);
+        _camTargetPos.set(
+          carFx + spec.driverSeatOffset.x * cos + spec.driverSeatOffset.z * sin,
+          carFy + spec.driverSeatOffset.y,
+          carFz - spec.driverSeatOffset.x * sin + spec.driverSeatOffset.z * cos
+        );
+        this.camera.position.lerp(_camTargetPos, 1 - Math.exp(-14 * dt));
+        _camTargetLook.set(
+          this.camera.position.x + sin * 4.5,
+          this.camera.position.y - 0.14,
+          this.camera.position.z + cos * 4.5
+        );
+        this.camera.lookAt(_camTargetLook);
+      } else {
+        const presetAngle =
+          this.garageCameraPreset === 'front'
+            ? carYaw + 0.58
+            : this.garageCameraPreset === 'rear'
+              ? carYaw + Math.PI - 0.52
+              : this.garageCameraPreset === 'side'
+                ? carYaw + Math.PI * 0.52
+                : carYaw + this.orbitYaw + this.elapsed * 0.12;
+        const distMult =
+          this.garageCameraPreset === 'side' ? 1.08 : this.garageCameraPreset === 'orbit' ? 1.02 : 1.05;
+        const camH =
+          this.garageCameraPreset === 'orbit'
+            ? 1.56 + Math.sin(this.orbitPitch) * 0.9
+            : this.garageCameraPreset === 'side'
+              ? 1.32
+              : 1.48;
+        _camTargetPos.set(
+          carFx + Math.sin(presetAngle) * showDist * distMult,
+          carFy + camH,
+          carFz + Math.cos(presetAngle) * showDist * distMult
+        );
+        this.pullCameraInFromWalls(_rayOrigin, _camTargetPos, 4.8);
+        this.camera.position.lerp(_camTargetPos, 1 - Math.exp(-14 * dt));
+        const rightX = Math.cos(presetAngle) * 0.92;
+        const rightZ = -Math.sin(presetAngle) * 0.92;
+        _camTargetLook.set(_rayOrigin.x + rightX, _rayOrigin.y, _rayOrigin.z + rightZ);
+        this.camera.lookAt(_camTargetLook);
+      }
     } else if (this.world.mode === 'foot') {
       // Smooth 3rd-person shoulder follow camera over articulated avatar
       const yaw = playerYaw;
@@ -1419,6 +1533,11 @@ export class GameEngine {
       }
     }
 
+    const aspect = this.camera.aspect || 1.6;
+    if (aspect < 0.85) {
+      targetFov += (0.85 - Math.max(0.42, aspect)) * 32;
+    }
+
     if (Math.abs(this.camera.fov - targetFov) > 0.15) {
       this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-6 * dt));
       this.camera.updateProjectionMatrix();
@@ -1491,6 +1610,9 @@ export class GameEngine {
       this.toastText ?? '',
       this.gpsWaypoint ? `${this.gpsWaypoint.x},${this.gpsWaypoint.z}` : '',
       this.discoveredCache.size,
+      car.isFlipped,
+      this.physicsDebugVis.isEnabled(),
+      this.physicsDebugVis.isEnabled() ? Math.round(car.telemetry.combinedSlipUtil * 100) : 0,
     ].join('|');
 
     if (key === this.lastHudKey) return;
@@ -1527,6 +1649,13 @@ export class GameEngine {
       missionElapsedSec: this.mission.elapsedSec,
       missionBestRaceSec: this.mission.bestRaceSec,
       gpsWaypoint: this.gpsWaypoint,
+      isFlipped: car.isFlipped,
+      physicsDebug: this.physicsDebugVis.isEnabled(),
+      telemetry: {
+        ...car.telemetry,
+        wheelContacts: [...car.telemetry.wheelContacts] as [boolean, boolean, boolean, boolean],
+        wheelGroundY: [...car.telemetry.wheelGroundY] as [number, number, number, number],
+      },
     });
   }
 
@@ -1536,6 +1665,7 @@ export class GameEngine {
     clearTimeout(this.frameId);
     window.removeEventListener('resize', this.onResize);
     this.inputMgr.dispose();
+    this.physicsDebugVis.dispose();
     this.vehicleRigs.forEach((r) => r.dispose());
     this.characterAvatar.dispose();
     this.livingAI?.dispose();

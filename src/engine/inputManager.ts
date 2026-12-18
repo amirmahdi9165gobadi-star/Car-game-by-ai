@@ -14,6 +14,8 @@ export interface InputActionCallbacks {
   onHornChange: (active: boolean) => void;
   onResetWorld: () => void;
   onPause: () => void;
+  onRecoverFlip?: () => void;
+  onTogglePhysicsDebug?: () => void;
   onPointerLook: (dx: number, dy: number, isTouch: boolean) => void;
   onWheelZoom: (deltaY: number) => void;
 }
@@ -50,6 +52,7 @@ export class InputManager {
   private pendingShiftUp = false;
   private pendingShiftDown = false;
   private pendingJump = false;
+  private pendingRecoverFlip = false;
 
   constructor(
     private readonly domElement: HTMLElement,
@@ -141,9 +144,11 @@ export class InputManager {
     const shiftUp = this.pendingShiftUp;
     const shiftDown = this.pendingShiftDown;
     const jump = this.kb.jump || this.virtual.jump || this.pendingJump || gpJump;
+    const recoverFlip = this.pendingRecoverFlip;
     this.pendingShiftUp = false;
     this.pendingShiftDown = false;
     this.pendingJump = false;
+    this.pendingRecoverFlip = false;
 
     return {
       forward: this.kb.forward || this.virtual.forward,
@@ -155,6 +160,7 @@ export class InputManager {
       jump,
       shiftUp,
       shiftDown,
+      recoverFlip,
       analogX: Math.max(-1, Math.min(1, this.analog.x + gpX)),
       analogZ: Math.max(-1, Math.min(1, this.analog.z + gpZ)),
     };
@@ -182,6 +188,7 @@ export class InputManager {
     this.pendingShiftUp = false;
     this.pendingShiftDown = false;
     this.pendingJump = false;
+    this.pendingRecoverFlip = false;
     this.cb.onHornChange(false);
   };
 
@@ -261,6 +268,16 @@ export class InputManager {
         break;
       case 'KeyR':
         if (!e.repeat) this.cb.onResetWorld();
+        break;
+      case 'KeyX':
+        if (!e.repeat && this.cb.isCarMode()) {
+          this.pendingRecoverFlip = true;
+          this.cb.onRecoverFlip?.();
+        }
+        break;
+      case 'F9':
+        e.preventDefault();
+        if (!e.repeat) this.cb.onTogglePhysicsDebug?.();
         break;
       case 'Escape':
       case 'KeyP':

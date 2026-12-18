@@ -7,6 +7,7 @@ import {
 } from '../engine/GameEngine';
 import type { AchievementId } from '../engine/saveSystem';
 import type {
+  GarageCameraPreset,
   GraphicsQuality,
   MissionType,
   RegionId,
@@ -28,6 +29,7 @@ interface CourtyardCanvasProps {
   selectedVehicle: VehicleId;
   customization: VehicleCustomization;
   garageOpen: boolean;
+  garageCameraPreset: GarageCameraPreset;
   mapOpen: boolean;
   timeOfDay: TimeOfDayPreset;
   weather: WeatherMode;
@@ -57,6 +59,7 @@ export function CourtyardCanvas({
   selectedVehicle,
   customization,
   garageOpen,
+  garageCameraPreset,
   mapOpen,
   timeOfDay,
   weather,
@@ -160,6 +163,10 @@ export function CourtyardCanvas({
     engineRef.current.mapOpen = mapOpen;
     if (garageOpen || mapOpen) engineRef.current.clearInputs();
   }, [garageOpen, mapOpen]);
+
+  useEffect(() => {
+    engineRef.current?.setGarageCameraPreset(garageCameraPreset);
+  }, [garageCameraPreset]);
 
   useEffect(() => {
     if (!engineRef.current) return;

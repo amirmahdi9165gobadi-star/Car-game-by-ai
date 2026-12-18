@@ -23,8 +23,10 @@ import {
 } from './engine/saveSystem';
 import {
   DEFAULT_UPGRADES,
+  VEHICLE_ORDER,
   VEHICLE_SPECS,
   type CameraMode,
+  type GarageCameraPreset,
   type GraphicsQuality,
   type MissionType,
   type RegionId,
@@ -67,6 +69,18 @@ const INITIAL_HUD: HudSnapshot = {
   missionElapsedSec: 0,
   missionBestRaceSec: null,
   gpsWaypoint: null,
+  isFlipped: false,
+  physicsDebug: false,
+  telemetry: {
+    wheelContacts: [true, true, true, true],
+    wheelGroundY: [0, 0, 0, 0],
+    tireGripLong: 1,
+    tireGripLat: 1,
+    slipAngleRad: 0,
+    combinedSlipUtil: 0,
+    surfaceGripVal: 1,
+    lastCollisionEvent: null,
+  },
 };
 
 const SURFACE_LABELS: Record<string, string> = {
@@ -127,6 +141,7 @@ export default function App() {
   const [retryNonce, setRetryNonce] = useState(0);
 
   const [garageOpen, setGarageOpen] = useState(false);
+  const [garageCameraPreset, setGarageCameraPreset] = useState<GarageCameraPreset>('orbit');
   const [mapOpen, setMapOpen] = useState(false);
   const [missionsOpen, setMissionsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -476,6 +491,7 @@ export default function App() {
         selectedVehicle={selectedVehicle}
         customization={activeCfg.customization}
         garageOpen={garageOpen}
+        garageCameraPreset={garageCameraPreset}
         mapOpen={mapOpen}
         timeOfDay={timeOfDay}
         weather={weather}
@@ -560,14 +576,38 @@ export default function App() {
                 boxShadow: '0 22px 54px rgba(0,0,0,0.48)',
               }}
             >
-              <div className="text-[11px] font-bold tracking-wider uppercase text-[#1fb8c9] mb-1">
-                OPEN-WORLD DRIVING · 16 REGIONS · 9 VEHICLES
+              <div className="flex items-center gap-2.5 mb-2">
+                <svg
+                  viewBox="0 0 40 40"
+                  aria-hidden="true"
+                  className="w-9 h-9 shrink-0 text-[#1fb8c9]"
+                  fill="none"
+                >
+                  <path
+                    d="M20 3L35 10V22C35 30.2 28.4 35.8 20 38C11.6 35.8 5 30.2 5 22V10L20 3Z"
+                    stroke="currentColor"
+                    strokeWidth="2.4"
+                    fill="rgba(31, 184, 201, 0.14)"
+                  />
+                  <path
+                    d="M12 22L17.5 14H22.5L28 22H12ZM15.5 22V27M24.5 22V27"
+                    stroke="#f5c451"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                <div>
+                  <div className="text-[11px] font-bold tracking-wider uppercase text-[#1fb8c9]">
+                    OPEN-WORLD DRIVING · 16 REGIONS · {VEHICLE_ORDER.length} VEHICLES
+                  </div>
+                  <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
+                    تایتان: دنیای باز و شبیه‌ساز رانندگی
+                  </h1>
+                </div>
               </div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white mb-2">
-                تایتان: دنیای باز و شبیه‌ساز رانندگی
-              </h1>
               <p className="text-xs sm:text-sm text-[#c2cbd4] leading-relaxed mb-4">
-                نقشه ۱۴۰۰×۱۴۰۰ متری شامل محله مافی ارومیه و رودخانه شهرچای، شهر مدرن، ساحل، کوهستان، جنگل، بندر، فرودگاه و پیست مسابقه با ۹ خودرو و موتور، فیزیک تعلیق ۴چرخ، گاراژ ارتقا و ترافیک زنده
+                نقشه ۱۴۰۰×۱۴۰۰ متری شامل محله مافی ارومیه و رودخانه شهرچای، شهر مدرن، ساحل، کوهستان، جنگل، بندر، فرودگاه و پیست مسابقه با {VEHICLE_ORDER.length} خودرو و موتور سه‌بعدی، فیزیک یکپارچه پاچیکا و تعلیق ۴چرخ، گاراژ ارتقا و ترافیک زنده
               </p>
 
               {/* Quick Showcase Selector from Owned Vehicles */}
@@ -696,7 +736,7 @@ export default function App() {
             </div>
 
             {/* Left Side (RTL End): Toolbar + Minimap */}
-            <div className="pointer-events-auto flex flex-col items-end gap-1.5 sm:gap-2 max-w-[184px] sm:max-w-none">
+            <div className="pointer-events-auto flex flex-col items-end gap-1.5 sm:gap-2 max-w-[196px] sm:max-w-none">
               <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap justify-end">
                 <button
                   type="button"
@@ -724,6 +764,7 @@ export default function App() {
                     setMissionsOpen(false);
                     setSettingsOpen(false);
                     setMapOpen(false);
+                    setGarageCameraPreset('orbit');
                     setGarageOpen((v) => !v);
                   }}
                   className={`px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-bold border cursor-pointer ${
@@ -842,10 +883,14 @@ export default function App() {
               selectedVehicle={selectedVehicle}
               customization={activeCfg.customization}
               upgrades={activeCfg.upgrades}
+              cameraPreset={garageCameraPreset}
+              vehicleHealth={hud.health}
+              onChangeCameraPreset={setGarageCameraPreset}
               onSelectVehicle={handleSelectVehicle}
               onBuyVehicle={handleBuyVehicle}
               onChangeCustomization={handleChangeCustomization}
               onPurchaseUpgrade={handlePurchaseUpgrade}
+              onRepairVehicle={() => controllerRef.current?.repairActiveVehicle()}
               onClose={() => setGarageOpen(false)}
             />
           )}
@@ -877,6 +922,7 @@ export default function App() {
               muted={saveState.settings.muted}
               volume={saveState.settings.volume}
               cameraMode={hud.carCameraMode}
+              physicsDebug={hud.physicsDebug}
               unlockedAchievements={saveState.achievements}
               distanceKm={saveState.distanceDrivenKm}
               onChangeQuality={(q: GraphicsQuality) => updateSettings({ quality: q })}
@@ -884,12 +930,35 @@ export default function App() {
               onToggleMute={() => updateSettings({ muted: !saveState.settings.muted })}
               onChangeVolume={(v: number) => updateSettings({ volume: v })}
               onSelectCamera={(m: CameraMode) => controllerRef.current?.setCameraMode(m)}
+              onTogglePhysicsDebug={() => controllerRef.current?.togglePhysicsDebug()}
               onResetWorld={() => {
                 controllerRef.current?.resetWorld();
                 setSettingsOpen(false);
               }}
               onClose={() => setSettingsOpen(false)}
             />
+          )}
+
+          {/* Physics Debug Overlay (Strictly OFF by default; toggled via F9 / Settings) */}
+          {hud.physicsDebug && (
+            <div
+              data-testid="physics-debug-hud"
+              dir="ltr"
+              className="fixed left-3 top-[198px] sm:left-5 sm:top-[206px] z-20 pointer-events-none rounded-xl border border-[#22d3ee]/45 px-3 py-2 text-[10px] font-mono text-[#e2e8f0] space-y-1 shadow-xl"
+              style={{ backgroundColor: 'rgba(11, 16, 22, 0.90)' }}
+            >
+              <div className="font-bold text-[#22d3ee]">PHYSICS DEBUG [F9]</div>
+              <div>
+                WHEELS: {hud.telemetry.wheelContacts.map((c, idx) => `${['FL', 'FR', 'RL', 'RR'][idx]}:${c ? 'OK' : 'AIR'}`).join(' · ')}
+              </div>
+              <div>
+                PACEJKA SLIP: {Math.round(hud.telemetry.combinedSlipUtil * 100)}% · μ={hud.telemetry.surfaceGripVal.toFixed(2)} · ALPHA={(hud.telemetry.slipAngleRad * 57.3).toFixed(1)}°
+              </div>
+              <div>
+                GRIP L/T: {hud.telemetry.tireGripLong.toFixed(2)} / {hud.telemetry.tireGripLat.toFixed(2)}
+                {hud.telemetry.lastCollisionEvent ? ` · HIT: ${hud.telemetry.lastCollisionEvent}` : ''}
+              </div>
+            </div>
           )}
 
           {/* Virtual Analog Joystick (Foot Mode on Touch / Mobile) */}
@@ -929,7 +998,8 @@ export default function App() {
             />
           )}
 
-          {/* Bottom Prompts + Dock */}
+          {/* Bottom Prompts + Dock (hidden behind open modals) */}
+          {!garageOpen && !mapOpen && !settingsOpen && !missionsOpen && (
           <div className="flex flex-col items-center gap-2">
             <div className="flex flex-wrap items-center justify-center gap-2">
               {hud.canEnter && hud.nearEnterVehicleName && (
@@ -961,15 +1031,43 @@ export default function App() {
                 </button>
               )}
 
+              {hud.mode === 'car' && hud.isFlipped && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="recover-flip-btn"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    controllerRef.current?.recoverFlip();
+                  }}
+                  className="pointer-events-auto px-4 py-2 rounded-lg font-extrabold text-xs sm:text-sm text-[#14181e] bg-[#f5c451] hover:bg-[#fbd16b] shadow-lg cursor-pointer"
+                >
+                  خودرو واژگون شد — برگرداندن خودرو [X]
+                </button>
+              )}
+
               {hud.mode === 'car' &&
                 hud.nearStation &&
                 ((hud.nearStation.kind === 'gas' && hud.fuel < 98) ||
                   (hud.nearStation.kind === 'garage' && hud.health < 99)) && (
                   <div
-                    className="px-3.5 py-1.5 rounded-lg text-xs font-bold text-[#34d399] border border-[#10b981]/40"
-                    style={{ backgroundColor: 'rgba(16, 24, 24, 0.88)' }}
+                    className="pointer-events-auto flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold text-[#34d399] border border-[#10b981]/40"
+                    style={{ backgroundColor: 'rgba(16, 24, 24, 0.90)' }}
                   >
-                    {hud.nearStation.name} — توقف کنید تا {hud.nearStation.kind === 'gas' ? 'سوخت‌گیری' : 'تعمیر'} انجام شود
+                    <span>
+                      {hud.nearStation.name} — توقف کنید تا {hud.nearStation.kind === 'gas' ? 'سوخت‌گیری' : 'تعمیر'} انجام شود
+                    </span>
+                    {hud.nearStation.kind === 'garage' && (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        data-testid="repair-station-btn"
+                        onClick={() => controllerRef.current?.repairActiveVehicle()}
+                        className="px-2 py-0.5 rounded bg-[#10b981] text-[#052e16] hover:bg-[#34d399] cursor-pointer"
+                      >
+                        تعمیر فوری
+                      </button>
+                    )}
                   </div>
                 )}
             </div>
@@ -1083,7 +1181,11 @@ export default function App() {
                     </button>
                   )}
 
-                  {selectedVehicle === 'police_interceptor' && !drivingControllerEnabled && (
+                  {(selectedVehicle === 'police_interceptor' ||
+                    selectedVehicle === 'patrol_cruiser' ||
+                    selectedVehicle === 'ambulance_rescue' ||
+                    selectedVehicle === 'kenney_firetruck') &&
+                    !drivingControllerEnabled && (
                     <button
                       type="button"
                       tabIndex={-1}
@@ -1097,7 +1199,7 @@ export default function App() {
                           : 'bg-[#2a3038] text-[#e1e6eb] hover:bg-[#363e48]'
                       }`}
                     >
-                      آژیر پلیس [T]
+                      آژیر اضطراری [T]
                     </button>
                   )}
 
@@ -1236,6 +1338,7 @@ export default function App() {
             </div>
             )}
           </div>
+          )}
         </div>
       )}
 

@@ -7,6 +7,7 @@ interface SettingsModalProps {
   muted: boolean;
   volume: number;
   cameraMode: CameraMode;
+  physicsDebug: boolean;
   unlockedAchievements: AchievementId[];
   distanceKm: number;
   onChangeQuality: (q: GraphicsQuality) => void;
@@ -14,6 +15,7 @@ interface SettingsModalProps {
   onToggleMute: () => void;
   onChangeVolume: (v: number) => void;
   onSelectCamera: (m: CameraMode) => void;
+  onTogglePhysicsDebug: () => void;
   onResetWorld: () => void;
   onClose: () => void;
 }
@@ -34,6 +36,7 @@ export function SettingsModal({
   muted,
   volume,
   cameraMode,
+  physicsDebug,
   unlockedAchievements,
   distanceKm,
   onChangeQuality,
@@ -41,6 +44,7 @@ export function SettingsModal({
   onToggleMute,
   onChangeVolume,
   onSelectCamera,
+  onTogglePhysicsDebug,
   onResetWorld,
   onClose,
 }: SettingsModalProps) {
@@ -171,6 +175,22 @@ export function SettingsModal({
             );
           })}
         </div>
+      </div>
+
+      <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-2">
+        <span className="text-xs text-[#cbd5e1]">نمایش دیباگ فیزیک و کولایدرها [F9]</span>
+        <button
+          type="button"
+          data-testid="toggle-physics-debug-btn"
+          onClick={onTogglePhysicsDebug}
+          className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+            physicsDebug
+              ? 'bg-[#1fb8c9] text-[#0d1418]'
+              : 'bg-[#262e39] text-white hover:bg-[#313b49]'
+          }`}
+        >
+          {physicsDebug ? 'فعال' : 'خاموش'}
+        </button>
       </div>
 
       <button

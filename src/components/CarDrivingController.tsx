@@ -410,7 +410,10 @@ export function CarDrivingController({
             </div>
           )}
 
-          {selectedVehicle === 'police_interceptor' && (
+          {(selectedVehicle === 'police_interceptor' ||
+            selectedVehicle === 'patrol_cruiser' ||
+            selectedVehicle === 'ambulance_rescue' ||
+            selectedVehicle === 'kenney_firetruck') && (
             <button
               type="button"
               tabIndex={-1}

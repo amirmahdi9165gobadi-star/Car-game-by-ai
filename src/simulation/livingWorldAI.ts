@@ -183,25 +183,25 @@ export class LivingWorldAIManager {
   constructor(assets: LoadedVehicleAssets, isSoftwareGl: boolean) {
     this.root.name = 'living-world-ai';
 
-    const spawnConfigs: { templateIdx: number; loopIdx: number; wpIdx: number; speed: number; mass: number }[] = [
+    const spawnConfigs: { templateIdx: number; loopIdx: number; wpIdx: number; speed: number; mass: number; targetLen?: number }[] = [
       { templateIdx: 2, loopIdx: 0, wpIdx: 0, speed: 9.5, mass: 1580 }, // Inner Taxi
-      { templateIdx: 0, loopIdx: 0, wpIdx: 2, speed: 10.2, mass: 1180 }, // Inner Sedan
+      { templateIdx: 0, loopIdx: 0, wpIdx: 2, speed: 10.2, mass: 1320 }, // Inner Saloon
       { templateIdx: 2, loopIdx: 3, wpIdx: 3, speed: 10.4, mass: 1580 }, // Mafi Taxi (Mafi St)
-      { templateIdx: 0, loopIdx: 3, wpIdx: 8, speed: 11.2, mass: 1180 }, // Mafi Sedan (Saheli -> Mafi)
+      { templateIdx: 0, loopIdx: 3, wpIdx: 8, speed: 11.2, mass: 1320 }, // Mafi Saloon (Saheli -> Mafi)
       { templateIdx: 3, loopIdx: 0, wpIdx: 4, speed: 11.4, mass: 1750 }, // Inner Police
-      { templateIdx: 4, loopIdx: 0, wpIdx: 6, speed: 9.2, mass: 2150 }, // Inner SUV
-      { templateIdx: 4, loopIdx: 3, wpIdx: 0, speed: 10.0, mass: 2150 }, // Mafi SUV
+      { templateIdx: 4, loopIdx: 0, wpIdx: 6, speed: 9.2, mass: 1950 }, // Inner Crossover SUV
+      { templateIdx: 4, loopIdx: 3, wpIdx: 0, speed: 10.0, mass: 1950 }, // Mafi Crossover
       { templateIdx: 1, loopIdx: 1, wpIdx: 0, speed: 13.5, mass: 1420 }, // Downtown Sports Sedan
-      { templateIdx: 0, loopIdx: 1, wpIdx: 2, speed: 12.2, mass: 1180 },
+      { templateIdx: 6, loopIdx: 1, wpIdx: 2, speed: 10.0, mass: 8800, targetLen: 7.4 }, // Downtown City Transit Bus
       { templateIdx: 3, loopIdx: 3, wpIdx: 6, speed: 11.8, mass: 1750 }, // Mafi Police Patrol
-      { templateIdx: 2, loopIdx: 1, wpIdx: 4, speed: 12.0, mass: 1580 },
-      { templateIdx: 4, loopIdx: 1, wpIdx: 6, speed: 11.8, mass: 2150 },
+      { templateIdx: 5, loopIdx: 1, wpIdx: 4, speed: 12.6, mass: 2950, targetLen: 5.3 }, // Downtown Ambulance
+      { templateIdx: 7, loopIdx: 1, wpIdx: 6, speed: 10.8, mass: 4600, targetLen: 6.2 }, // Downtown Box Delivery Truck
       { templateIdx: 1, loopIdx: 2, wpIdx: 0, speed: 21.0, mass: 1420 }, // Grand Highway Sports
-      { templateIdx: 0, loopIdx: 2, wpIdx: 1, speed: 18.5, mass: 1180 },
-      { templateIdx: 4, loopIdx: 2, wpIdx: 2, speed: 17.5, mass: 2150 },
-      { templateIdx: 2, loopIdx: 2, wpIdx: 4, speed: 18.2, mass: 1580 },
+      { templateIdx: 7, loopIdx: 2, wpIdx: 1, speed: 16.5, mass: 4600, targetLen: 6.2 }, // Highway Freight Truck
+      { templateIdx: 4, loopIdx: 2, wpIdx: 2, speed: 17.5, mass: 1950 },
+      { templateIdx: 6, loopIdx: 2, wpIdx: 4, speed: 15.2, mass: 8800, targetLen: 7.4 }, // Highway Transit Coach
       { templateIdx: 3, loopIdx: 2, wpIdx: 5, speed: 22.0, mass: 1750 }, // Highway Police
-      { templateIdx: 0, loopIdx: 2, wpIdx: 7, speed: 19.0, mass: 1180 },
+      { templateIdx: 5, loopIdx: 2, wpIdx: 7, speed: 18.0, mass: 2950, targetLen: 5.3 }, // Highway Ambulance
     ];
 
     for (const cfg of spawnConfigs) {
@@ -213,7 +213,7 @@ export class LivingWorldAIManager {
       clone.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(clone);
       const nativeLen = Math.max(0.5, box.max.z - box.min.z);
-      const scale = 4.35 / nativeLen;
+      const scale = (cfg.targetLen ?? 4.45) / nativeLen;
       clone.scale.setScalar(scale);
       clone.updateMatrixWorld(true);
       const scaledBox = new THREE.Box3().setFromObject(clone);
@@ -239,6 +239,7 @@ export class LivingWorldAIManager {
       wrapper.rotation.y = yaw;
       this.root.add(wrapper);
 
+      const radius = cfg.targetLen && cfg.targetLen > 5.8 ? 2.15 : 1.55;
       this.cars.push({
         x: sx,
         y: sy,
@@ -246,7 +247,7 @@ export class LivingWorldAIManager {
         vx: Math.sin(yaw) * cfg.speed,
         vz: Math.cos(yaw) * cfg.speed,
         yaw,
-        radius: 1.55,
+        radius,
         massKg: cfg.mass,
         mesh: wrapper,
         wheels,
