@@ -55,9 +55,19 @@ import {
   type VehicleId,
   type VehicleUpgrades,
   type WeatherMode,
+  type WorldMapMode,
 } from '../types/game';
 import { buildOpenWorld, WORLD_STATIONS, type WorldStationMarker } from '../world/buildOpenWorld';
+import { buildRealUrmiaCity, type RealUrmiaCityRig } from '../world/buildRealUrmiaCity';
 import { createCharacterAvatar } from '../world/characterAvatar';
+import {
+  buildUrmiaSidewalkRoutes,
+  buildUrmiaTrafficRoutes,
+  findNearestUrmiaRoad,
+  getUrmiaDefaultSpawn,
+  loadUrmiaCityData,
+  type UrmiaCityData,
+} from '../world/realUrmiaData';
 import { getRegionAt, getTerrainHeight } from '../world/terrainMath';
 import { InputManager } from './inputManager';
 import { ACHIEVEMENTS, type AchievementId } from './saveSystem';
@@ -124,6 +134,7 @@ export interface SceneController {
   setAnalogAxis: (x: number, z: number) => void;
   setAnalogSteer: (x: number) => void;
   setAnalogThrottle: (z: number) => void;
+  setWorldMapMode: (mode: WorldMapMode) => void;
 }
 
 export interface GameEngineCallbacks {
@@ -193,7 +204,10 @@ export class GameEngine {
 
   private readonly courtyard;
   private readonly openWorld;
-  private readonly allCameraBlockers: THREE.Object3D[];
+  private realUrmia: RealUrmiaCityRig | null = null;
+  private urmiaData: UrmiaCityData | null = null;
+  public worldMapMode: WorldMapMode = 'urmia';
+  private allCameraBlockers: THREE.Object3D[];
   private readonly envEffects;
   private readonly audio = new CourtyardAudio();
   private readonly rapierWorld: RapierPropWorld;
@@ -418,12 +432,17 @@ export class GameEngine {
       this.composer.addPass(new OutputPass());
     }
 
-    // Fast two-phase GLB vehicle loading: essential boot assets first, then background stream
-    cb.onLoadingProgress(6, 'آماده‌سازی دنیای باز ارومیه...', false, null);
-    preloadEssentialVehicleAssets(initialVehicle, this.anisotropy, (pct, label) => {
-      if (!this.disposed) cb.onLoadingProgress(pct, label, false, null);
-    })
-      .then((assets) => {
+    // Fast two-phase GLB vehicle loading + Real Urmia OpenStreetMap GIS loading in parallel
+    cb.onLoadingProgress(6, 'در حال بارگذاری نقشه واقعی ارومیه (OSM)...', false, null);
+    const urmiaLoadPromise = loadUrmiaCityData().catch(() => null);
+
+    Promise.all([
+      preloadEssentialVehicleAssets(initialVehicle, this.anisotropy, (pct, label) => {
+        if (!this.disposed) cb.onLoadingProgress(pct, label, false, null);
+      }),
+      urmiaLoadPromise,
+    ])
+      .then(([assets, urmiaData]) => {
         if (this.disposed) return;
         this.loadedAssets = assets;
         this.rebuildAllVehicleRigs();
@@ -438,10 +457,25 @@ export class GameEngine {
         this.livingAI.setQuality(this.quality);
         this.scene.add(this.livingAI.root);
 
+        if (urmiaData) {
+          this.urmiaData = urmiaData;
+          this.realUrmia = buildRealUrmiaCity(urmiaData, this.anisotropy, this.isSoftwareGl);
+          this.realUrmia.setVegetationDensity(this.graphicsSettings.vegetationDensity);
+          this.scene.add(this.realUrmia.root);
+          this.applyWorldMapMode('urmia', true);
+        } else {
+          this.applyWorldMapMode('titan', true);
+        }
+
         if (!this.isSoftwareGl) {
           this.renderer.compile(this.scene, this.camera);
         }
-        cb.onLoadingProgress(100, 'دنیای باز آماده است!', true, null);
+        cb.onLoadingProgress(
+          100,
+          this.realUrmia ? 'ارومیه واقعی (OSM) آماده است!' : 'دنیای باز آماده است!',
+          true,
+          null
+        );
 
         // Background-stream remaining vehicles seamlessly without blocking gameplay
         streamRemainingVehicleAssets(
@@ -497,7 +531,98 @@ export class GameEngine {
       setAnalogAxis: (x, z) => this.inputMgr.setAnalogAxis(x, z),
       setAnalogSteer: (x) => this.inputMgr.setAnalogSteer(x),
       setAnalogThrottle: (z) => this.inputMgr.setAnalogThrottle(z),
+      setWorldMapMode: (m) => this.applyWorldMapMode(m, false),
     };
+  }
+
+  private getActiveColliderGrid() {
+    return this.worldMapMode === 'urmia' && this.realUrmia
+      ? this.realUrmia.colliderGrid
+      : this.openWorld.colliderGrid;
+  }
+
+  private getActiveWorldGroundY(x: number, z: number): number {
+    return this.worldMapMode === 'urmia' && this.realUrmia ? 0 : getTerrainHeight(x, z);
+  }
+
+  private getActiveRegionLabel(x: number, z: number): { id: RegionId; name: string } {
+    if (this.worldMapMode === 'urmia' && this.urmiaData) {
+      const near = findNearestUrmiaRoad(this.urmiaData, x, z);
+      const streetName = near?.road.name?.trim();
+      if (streetName) {
+        return { id: 'mafi_urmia', name: `ارومیه · ${streetName}` };
+      }
+      return { id: 'mafi_urmia', name: 'ارومیه واقعی (OSM)' };
+    }
+    return getRegionAt(x, z);
+  }
+
+  public applyWorldMapMode(mode: WorldMapMode, silent: boolean): void {
+    const useUrmia = mode === 'urmia' && Boolean(this.realUrmia && this.urmiaData);
+    this.worldMapMode = useUrmia ? 'urmia' : 'titan';
+    this.world.mapMode = this.worldMapMode;
+
+    this.courtyard.root.visible = !useUrmia;
+    this.openWorld.root.visible = !useUrmia;
+    if (this.realUrmia) this.realUrmia.root.visible = useUrmia;
+
+    this.allCameraBlockers = useUrmia && this.realUrmia
+      ? this.realUrmia.wallCollidersForCamera
+      : [...this.courtyard.wallCollidersForCamera, ...this.openWorld.wallCollidersForCamera];
+
+    if (useUrmia && this.urmiaData && this.realUrmia) {
+      const sp = getUrmiaDefaultSpawn();
+      this.world.car.x = sp.x;
+      this.world.car.y = 0;
+      this.world.car.z = sp.z;
+      this.world.car.yaw = sp.yaw;
+      this.world.car.vx = 0;
+      this.world.car.vz = 0;
+      this.world.car.vy = 0;
+      this.world.car.speed = 0;
+      this.world.mode = 'car';
+      this.world.player.x = sp.x - 2.2;
+      this.world.player.y = 0;
+      this.world.player.z = sp.z;
+      this.world.player.yaw = sp.yaw;
+      this.world.car.doorTargetOpen = false;
+      this.world.gateTargetOpen = true;
+      this.world.gateOpen = 1;
+
+      const idx = this.world.activeVehicleIndex;
+      if (this.prevCarPoses[idx]) this.prevCarPoses[idx] = { x: sp.x, y: 0, z: sp.z, yaw: sp.yaw };
+      this.prevPlayerPose = { x: this.world.player.x, y: 0, z: this.world.player.z, yaw: sp.yaw };
+
+      // Keep extra showcase vehicles cleanly out of central Urmia lanes
+      this.world.vehicles.forEach((v, i) => {
+        if (i !== idx && this.vehicleRigs[i]) {
+          this.vehicleRigs[i].root.visible = false;
+        } else if (this.vehicleRigs[i]) {
+          this.vehicleRigs[i].root.visible = true;
+        }
+      });
+
+      this.livingAI?.setRoutes(
+        buildUrmiaTrafficRoutes(this.urmiaData),
+        buildUrmiaSidewalkRoutes(this.urmiaData),
+        true
+      );
+      this.snapCameraBehindCar();
+      this.lastHudKey = '';
+      if (!silent) {
+        this.showToast('نقشه واقعی ارومیه (OpenStreetMap) فعال شد — چهارراه مافی');
+      }
+    } else {
+      this.world.vehicles.forEach((_, i) => {
+        if (this.vehicleRigs[i]) this.vehicleRigs[i].root.visible = true;
+      });
+      this.livingAI?.resetDefaultRoutes();
+      this.resetWorld();
+      this.lastHudKey = '';
+      if (!silent) {
+        this.showToast('نقشه کلاسیک تایتان (۱۶ منطقه) فعال شد');
+      }
+    }
   }
 
   public setGarageCameraPreset(preset: GarageCameraPreset): void {
@@ -608,6 +733,7 @@ export class GameEngine {
     this.hemiLight.intensity = gs.ambientOcclusion ? 0.56 : 0.42;
 
     this.openWorld?.setVegetationDensity(gs.vegetationDensity);
+    this.realUrmia?.setVegetationDensity(gs.vegetationDensity);
     this.livingAI?.setDensity(gs.trafficDensity, gs.npcDensity);
     this.lastPerf.softwareGl = this.isSoftwareGl;
   }
@@ -708,7 +834,7 @@ export class GameEngine {
 
   private doToggleCarEntry(): void {
     const prevIdx = this.world.activeVehicleIndex;
-    const result = toggleCarEntry(this.world, this.openWorld.colliderGrid);
+    const result = toggleCarEntry(this.world, this.getActiveColliderGrid());
     const carName = VEHICLE_SPECS[this.world.selectedVehicle].name;
     if (result === 'entered') {
       this.audio.playDoorSound(false);
@@ -782,7 +908,11 @@ export class GameEngine {
       rig.root.position.set(car.x, car.y, car.z);
       rig.root.rotation.y = car.yaw;
     }
-    this.openWorld.update(this.elapsed, car.x, car.z, this.quality);
+    if (this.worldMapMode === 'urmia' && this.realUrmia) {
+      this.realUrmia.update(this.elapsed, car.x, car.z, this.quality);
+    } else {
+      this.openWorld.update(this.elapsed, car.x, car.z, this.quality);
+    }
     const sin = Math.sin(car.yaw);
     const cos = Math.cos(car.yaw);
     if (this.world.carCameraMode === 'cockpit') {
@@ -807,7 +937,7 @@ export class GameEngine {
   }
 
   private teleportTo(x: number, z: number, yaw = 0): void {
-    const y = getTerrainHeight(x, z);
+    const y = this.getActiveWorldGroundY(x, z);
     if (Math.abs(x) > 8 || z < -8) {
       this.world.gateTargetOpen = true;
       this.world.gateOpen = 1;
@@ -835,7 +965,7 @@ export class GameEngine {
     }
     this.prevPlayerPose = { x, y, z, yaw: this.world.player.yaw };
     this.snapCameraBehindCar();
-    this.showToast(`انتقال سریع به ${getRegionAt(x, z).name}`);
+    this.showToast(`انتقال سریع به ${this.getActiveRegionLabel(x, z).name}`);
   }
 
   private doStartMission(type: MissionType): void {
@@ -916,7 +1046,12 @@ export class GameEngine {
     this.snapCameraBehindCar();
     this.audio.stopEngine();
     this.audio.setHorn(false);
-    this.showToast('همه خودروها به موقعیت اولیه حیاط و شهر بازگشتند');
+    if (this.worldMapMode === 'urmia' && this.realUrmia && this.urmiaData) {
+      this.applyWorldMapMode('urmia', true);
+      this.showToast('خودرو به چهارراه مافی (بلوار رسالت واقعی) بازگشت');
+    } else {
+      this.showToast('همه خودروها به موقعیت اولیه حیاط و شهر بازگشتند');
+    }
   }
 
   private handlePointerLook(dx: number, dy: number, isTouch: boolean): void {
@@ -1025,12 +1160,13 @@ export class GameEngine {
         this.prevPlayerPose.z = this.world.player.z;
         this.prevPlayerPose.yaw = this.world.player.yaw;
 
+        const activeGrid = this.getActiveColliderGrid();
         this.livingAI?.step(
           FIXED_DT,
           this.world.car.x,
           this.world.car.z,
           this.world.car.speed,
-          this.openWorld.colliderGrid
+          activeGrid
         );
 
         const trafficList = this.livingAI ? this.livingAI.getActiveTraffic() : [];
@@ -1047,7 +1183,7 @@ export class GameEngine {
             this.world,
             mergedInput,
             FIXED_DT,
-            this.openWorld.colliderGrid,
+            activeGrid,
             trafficList,
             pedList,
             dynamicProps
@@ -1063,7 +1199,7 @@ export class GameEngine {
           this.world,
           mergedInput,
           FIXED_DT,
-          this.openWorld.colliderGrid,
+          activeGrid,
           trafficList,
           activeUpgrades,
           pedList,
@@ -1091,7 +1227,7 @@ export class GameEngine {
       // Developer Physics Debug Overlay update (no-op when disabled)
       if (this.physicsDebugVis.isEnabled()) {
         const dbgProps = this.rapierWorld.getActiveColliders(this.world.car.x, this.world.car.z);
-        this.physicsDebugVis.update(this.world.car, this.openWorld.colliderGrid, dbgProps);
+        this.physicsDebugVis.update(this.world.car, this.getActiveColliderGrid(), dbgProps);
       }
 
       // Audio updates at render rate (engine harmonics, surface roadbed, turbo BOV & siren)
@@ -1120,7 +1256,7 @@ export class GameEngine {
       const activeFocusX = this.world.mode === 'car' ? this.world.car.x : this.world.player.x;
       const activeFocusZ = this.world.mode === 'car' ? this.world.car.z : this.world.player.z;
 
-      const activeReg = getRegionAt(activeFocusX, activeFocusZ);
+      const activeReg = this.getActiveRegionLabel(activeFocusX, activeFocusZ);
       this.audio.updateEnvironmentAmbience(dt, activeReg.id, true, this.timeOfDay);
 
       // Region discovery & first-drive milestone
@@ -1318,18 +1454,29 @@ export class GameEngine {
     const activeFocusY = this.world.mode === 'car' ? activeCarRenderY : pRenderY;
     const activeFocusZ = this.world.mode === 'car' ? activeCarRenderZ : pRenderZ;
 
-    this.courtyard.setGateOpen(this.world.gateOpen);
-    this.courtyard.updateFoliage(this.elapsed, activeFocusX, activeFocusZ);
-
-    this.openWorld.update(
-      this.elapsed,
-      activeFocusX,
-      activeFocusZ,
-      this.quality,
-      this.world.mode === 'car' ? this.world.car.vx : 0,
-      this.world.mode === 'car' ? this.world.car.vz : 0,
-      this.graphicsSettings.viewDistance
-    );
+    if (this.worldMapMode === 'urmia' && this.realUrmia) {
+      this.realUrmia.update(
+        this.elapsed,
+        activeFocusX,
+        activeFocusZ,
+        this.quality,
+        this.world.mode === 'car' ? this.world.car.vx : 0,
+        this.world.mode === 'car' ? this.world.car.vz : 0,
+        this.graphicsSettings.viewDistance
+      );
+    } else {
+      this.courtyard.setGateOpen(this.world.gateOpen);
+      this.courtyard.updateFoliage(this.elapsed, activeFocusX, activeFocusZ);
+      this.openWorld.update(
+        this.elapsed,
+        activeFocusX,
+        activeFocusZ,
+        this.quality,
+        this.world.mode === 'car' ? this.world.car.vx : 0,
+        this.world.mode === 'car' ? this.world.car.vz : 0,
+        this.graphicsSettings.viewDistance
+      );
+    }
 
     // Follow shadow frustum around active focus
     this.sunLight.target.position.set(activeFocusX, activeFocusY, activeFocusZ);
@@ -1369,7 +1516,7 @@ export class GameEngine {
 
     // Update Minimap Telemetry
     const activeWp = getActiveWaypoint(this.mission);
-    const activeRegion = getRegionAt(activeFocusX, activeFocusZ);
+    const activeRegion = this.getActiveRegionLabel(activeFocusX, activeFocusZ);
     this.minimapTelemetryRef.current = {
       carX: this.world.car.x,
       carZ: this.world.car.z,
@@ -1388,6 +1535,7 @@ export class GameEngine {
       checkpoint: activeWp ? { x: activeWp.x, z: activeWp.z } : null,
       gpsWaypoint: this.gpsWaypoint,
       regionName: activeRegion.name,
+      worldMapMode: this.worldMapMode,
     };
 
     // Rolling FPS & renderer memory telemetry (sampled at ~2Hz to avoid hot-loop overhead)
@@ -1395,7 +1543,10 @@ export class GameEngine {
     this.perfAccumSec += Math.max(0.0005, rawDt);
     if (this.perfAccumSec >= 0.5) {
       const avgSec = this.perfAccumSec / this.perfFrameCount;
-      const chunkStats = this.openWorld.getStreamingStats();
+      const chunkStats =
+        this.worldMapMode === 'urmia' && this.realUrmia
+          ? this.realUrmia.getStreamingStats()
+          : this.openWorld.getStreamingStats();
       const aiStats = this.livingAI?.getStats() ?? { activeTraffic: 0, activePeds: 0 };
       const perfMem = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory;
       this.lastPerf = {
@@ -1770,6 +1921,7 @@ export class GameEngine {
     this.livingAI?.dispose();
     this.rapierWorld.dispose();
     this.openWorld.dispose();
+    this.realUrmia?.dispose();
     this.envEffects.dispose();
     this.audio.dispose();
     this.composer?.dispose();

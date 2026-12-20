@@ -55,6 +55,7 @@ export type GraphicsQuality = 'low' | 'medium' | 'high' | 'ultra' | 'custom';
 export type GraphicsPresetId = Exclude<GraphicsQuality, 'custom'>;
 export type ShadowQualityLevel = 'off' | 'low' | 'medium' | 'high';
 export type PhysicsQualityLevel = 'balanced' | 'high' | 'ultra';
+export type WorldMapMode = 'urmia' | 'titan';
 
 export interface GraphicsSettings {
   preset: GraphicsQuality;

@@ -10,6 +10,7 @@ import {
   type VehicleId,
   type VehicleUpgrades,
   type WeatherMode,
+  type WorldMapMode,
 } from '../types/game';
 import {
   OPEN_WORLD_BOUNDS,
@@ -175,6 +176,7 @@ export interface WorldState {
   distanceAccumM: number;
   absEnabled?: boolean;
   tcEnabled?: boolean;
+  mapMode?: WorldMapMode;
 }
 
 export interface InputState {
@@ -203,6 +205,35 @@ export const COURTYARD_BOUNDS = {
 };
 
 export const CITY_WORLD_BOUNDS = OPEN_WORLD_BOUNDS;
+export const URMIA_WORLD_BOUNDS = {
+  minX: -760,
+  maxX: 880,
+  minZ: -950,
+  maxZ: 760,
+};
+
+function isUrmiaMode(world?: { mapMode?: WorldMapMode }): boolean {
+  return world?.mapMode === 'urmia';
+}
+
+function getWorldGroundHeight(world: WorldState, x: number, z: number): number {
+  return isUrmiaMode(world) ? 0 : getTerrainHeight(x, z);
+}
+
+function getWorldGroundNormal(world: WorldState, x: number, z: number) {
+  return isUrmiaMode(world) ? { nx: 0, ny: 1, nz: 0 } : getTerrainNormal(x, z);
+}
+
+function getWorldSurface(world: WorldState, x: number, z: number): SurfaceType {
+  if (isUrmiaMode(world)) {
+    return world.weather === 'rain' || world.weather === 'heavy_rain' ? 'wet_asphalt' : 'asphalt';
+  }
+  return getSurfaceType(x, z, world.weather);
+}
+
+function getWorldWaterY(world: WorldState, x: number, z: number): number | null {
+  return isUrmiaMode(world) ? null : getWaterSurfaceHeight(x, z, world.weather);
+}
 
 export function getCarDimensions(vehicleId: VehicleId) {
   const spec = VEHICLE_SPECS[vehicleId];
@@ -537,14 +568,23 @@ function resolveCircleVsOrientedCar(x: number, z: number, radius: number, car: C
   };
 }
 
-function clampToWorldBounds(x: number, z: number, radius: number, gateOpen: number): Vec2 {
-  let nx = Math.max(OPEN_WORLD_BOUNDS.minX + radius, Math.min(OPEN_WORLD_BOUNDS.maxX - radius, x));
-  let nz = Math.max(OPEN_WORLD_BOUNDS.minZ + radius, Math.min(OPEN_WORLD_BOUNDS.maxZ - radius, z));
+function clampToWorldBounds(
+  x: number,
+  z: number,
+  radius: number,
+  gateOpen: number,
+  mapMode: WorldMapMode = 'titan'
+): Vec2 {
+  const bounds = mapMode === 'urmia' ? URMIA_WORLD_BOUNDS : OPEN_WORLD_BOUNDS;
+  let nx = Math.max(bounds.minX + radius, Math.min(bounds.maxX - radius, x));
+  let nz = Math.max(bounds.minZ + radius, Math.min(bounds.maxZ - radius, z));
 
-  const insideCourtyardFootprint = Math.abs(nx) < 5.55 && nz > COURTYARD_BOUNDS.gateZ - 0.1 && nz < 7.65;
-  if (insideCourtyardFootprint && gateOpen < 0.65) {
-    nx = Math.max(COURTYARD_BOUNDS.minX + radius, Math.min(COURTYARD_BOUNDS.maxX - radius, nx));
-    nz = Math.max(COURTYARD_BOUNDS.minZ + radius, Math.min(COURTYARD_BOUNDS.maxZ - radius, nz));
+  if (mapMode !== 'urmia') {
+    const insideCourtyardFootprint = Math.abs(nx) < 5.55 && nz > COURTYARD_BOUNDS.gateZ - 0.1 && nz < 7.65;
+    if (insideCourtyardFootprint && gateOpen < 0.65) {
+      nx = Math.max(COURTYARD_BOUNDS.minX + radius, Math.min(COURTYARD_BOUNDS.maxX - radius, nx));
+      nz = Math.max(COURTYARD_BOUNDS.minZ + radius, Math.min(COURTYARD_BOUNDS.maxZ - radius, nz));
+    }
   }
 
   return { x: nx, z: nz };
@@ -579,7 +619,7 @@ export function stepPlayerMovement(
     const normX = moveX / mag;
     const normZ = moveZ / mag;
     const waterSlow = world.player.inWater ? 0.56 : 1.0;
-    const slopeNorm = getTerrainNormal(world.player.x, world.player.z);
+    const slopeNorm = getWorldGroundNormal(world, world.player.x, world.player.z);
     const slopeSlow = slopeNorm.ny < 0.78 ? 0.68 : 1.0;
     const baseSpeed = (input.sprint ? 6.6 : 3.8) * waterSlow * slopeSlow;
     const speed = baseSpeed * clampedMag;
@@ -596,13 +636,13 @@ export function stepPlayerMovement(
     world.player.bobPhase = world.player.walkDistance * 2.8;
   }
 
-  const groundNormal = getTerrainNormal(world.player.x, world.player.z);
+  const groundNormal = getWorldGroundNormal(world, world.player.x, world.player.z);
   if (groundNormal.ny < 0.56 && world.player.y > 4) {
     world.player.x += groundNormal.nx * 5.2 * dt;
     world.player.z += groundNormal.nz * 5.2 * dt;
   }
 
-  const groundY = getWalkableGroundHeight(world.player.x, world.player.z);
+  const groundY = isUrmiaMode(world) ? 0 : getWalkableGroundHeight(world.player.x, world.player.z);
   world.player.inWater = groundY < -0.5;
   const minFloorY = Math.max(-0.55, groundY);
 
@@ -627,11 +667,13 @@ export function stepPlayerMovement(
 
   const playerRadius = 0.36;
 
-  for (const box of STATIC_COLLIDERS) {
-    if (box.blocksGate && world.gateOpen > 0.65) continue;
-    const resolved = resolveCircleVsAABB(world.player.x, world.player.z, playerRadius, box);
-    world.player.x = resolved.x;
-    world.player.z = resolved.z;
+  if (!isUrmiaMode(world)) {
+    for (const box of STATIC_COLLIDERS) {
+      if (box.blocksGate && world.gateOpen > 0.65) continue;
+      const resolved = resolveCircleVsAABB(world.player.x, world.player.z, playerRadius, box);
+      world.player.x = resolved.x;
+      world.player.z = resolved.z;
+    }
   }
 
   const nearby =
@@ -697,7 +739,7 @@ export function stepPlayerMovement(
     }
   }
 
-  const bounded = clampToWorldBounds(world.player.x, world.player.z, playerRadius, world.gateOpen);
+  const bounded = clampToWorldBounds(world.player.x, world.player.z, playerRadius, world.gateOpen, world.mapMode);
   world.player.x = bounded.x;
   world.player.z = bounded.z;
 }
@@ -808,7 +850,7 @@ function stepCarPhysicsSingle(
   const steerInput = isDriving ? Math.max(-1, Math.min(1, rawSteer + alignmentPull)) : 0;
   car.throttle = throttle;
 
-  car.surface = getSurfaceType(car.x, car.z, world.weather);
+  car.surface = getWorldSurface(world, car.x, car.z);
   car.regionId = getRegionAt(car.x, car.z).id;
   const { grip: surfaceGrip, rollingDrag } = getSurfaceFriction(
     car.surface,
@@ -816,8 +858,8 @@ function stepCarPhysicsSingle(
   );
   car.telemetry.surfaceGripVal = surfaceGrip;
 
-  const prevCenterGroundH = getTerrainHeight(car.x, car.z);
-  const waterSurfaceY = getWaterSurfaceHeight(car.x, car.z, world.weather);
+  const prevCenterGroundH = getWorldGroundHeight(world, car.x, car.z);
+  const waterSurfaceY = getWorldWaterY(world, car.x, car.z);
   car.waterDepth = waterSurfaceY !== null ? Math.max(0, waterSurfaceY - prevCenterGroundH) : 0;
   const wadeClearance = spec.wheelRadius + spec.suspensionRest * 0.85;
   const waterSubmerged = Math.min(2.0, car.waterDepth / Math.max(0.32, wadeClearance));
@@ -1187,12 +1229,14 @@ function stepCarPhysicsSingle(
     let rx = worldPtX;
     let rz = worldPtZ;
 
-    for (const box of STATIC_COLLIDERS) {
-      if (box.blocksGate && world.gateOpen > 0.65) continue;
-      const r = resolveCircleVsAABB(rx, rz, hp.r, box);
-      if (r.x !== rx || r.z !== rz) hitTargetDesc = box.id ?? 'static-wall';
-      rx = r.x;
-      rz = r.z;
+    if (!isUrmiaMode(world)) {
+      for (const box of STATIC_COLLIDERS) {
+        if (box.blocksGate && world.gateOpen > 0.65) continue;
+        const r = resolveCircleVsAABB(rx, rz, hp.r, box);
+        if (r.x !== rx || r.z !== rz) hitTargetDesc = box.id ?? 'static-wall';
+        rx = r.x;
+        rz = r.z;
+      }
     }
     for (let i = 0; i < nearbyColliders.length; i++) {
       const box = nearbyColliders[i];
@@ -1318,7 +1362,7 @@ function stepCarPhysicsSingle(
       }
     }
 
-    const boundedPt = clampToWorldBounds(rx, rz, hp.r, world.gateOpen);
+    const boundedPt = clampToWorldBounds(rx, rz, hp.r, world.gateOpen, world.mapMode);
     rx = boundedPt.x;
     rz = boundedPt.z;
 
@@ -1405,13 +1449,13 @@ function stepCarPhysicsSingle(
   // 4-Wheel Elevation, Spring-Damper Suspension, Water Buoyancy & Terrain-Matched Pitch/Roll
   const hw = spec.trackWidth * 0.46;
   const hl = spec.wheelbase * 0.46;
-  const hFL = getTerrainHeight(car.x + cosNew * hw + sinNew * hl, car.z - sinNew * hw + cosNew * hl);
-  const hFR = getTerrainHeight(car.x - cosNew * hw + sinNew * hl, car.z + sinNew * hw + cosNew * hl);
-  const hRL = getTerrainHeight(car.x + cosNew * hw - sinNew * hl, car.z - sinNew * hw - cosNew * hl);
-  const hRR = getTerrainHeight(car.x - cosNew * hw - sinNew * hl, car.z + sinNew * hw - cosNew * hl);
+  const hFL = getWorldGroundHeight(world, car.x + cosNew * hw + sinNew * hl, car.z - sinNew * hw + cosNew * hl);
+  const hFR = getWorldGroundHeight(world, car.x - cosNew * hw + sinNew * hl, car.z + sinNew * hw + cosNew * hl);
+  const hRL = getWorldGroundHeight(world, car.x + cosNew * hw - sinNew * hl, car.z - sinNew * hw - cosNew * hl);
+  const hRR = getWorldGroundHeight(world, car.x - cosNew * hw - sinNew * hl, car.z + sinNew * hw - cosNew * hl);
   const groundCenter = (hFL + hFR + hRL + hRR) * 0.25;
 
-  const newWaterY = getWaterSurfaceHeight(car.x, car.z, world.weather);
+  const newWaterY = getWorldWaterY(world, car.x, car.z);
   car.waterDepth = newWaterY !== null ? Math.max(0, newWaterY - groundCenter) : 0;
   const postWaterSubmerged = Math.min(2.0, car.waterDepth / Math.max(0.32, wadeClearance));
 
@@ -1657,11 +1701,13 @@ export function exitCar(
   let ex = doorPos.x;
   let ez = doorPos.z;
   const playerRadius = 0.34;
-  for (const box of STATIC_COLLIDERS) {
-    if (box.blocksGate && world.gateOpen > 0.65) continue;
-    const r = resolveCircleVsAABB(ex, ez, playerRadius, box);
-    ex = r.x;
-    ez = r.z;
+  if (!isUrmiaMode(world)) {
+    for (const box of STATIC_COLLIDERS) {
+      if (box.blocksGate && world.gateOpen > 0.65) continue;
+      const r = resolveCircleVsAABB(ex, ez, playerRadius, box);
+      ex = r.x;
+      ez = r.z;
+    }
   }
   const nearby =
     extraCollidersOrGrid instanceof SpatialHashGrid
@@ -1672,10 +1718,10 @@ export function exitCar(
     ex = r.x;
     ez = r.z;
   }
-  const bounded = clampToWorldBounds(ex, ez, playerRadius, world.gateOpen);
+  const bounded = clampToWorldBounds(ex, ez, playerRadius, world.gateOpen, world.mapMode);
   world.player.x = bounded.x;
   world.player.z = bounded.z;
-  world.player.y = getWalkableGroundHeight(bounded.x, bounded.z);
+  world.player.y = isUrmiaMode(world) ? 0 : getWalkableGroundHeight(bounded.x, bounded.z);
   world.player.vy = 0;
   world.player.grounded = true;
   world.player.yaw = world.car.yaw - Math.PI * 0.45;

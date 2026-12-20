@@ -82,9 +82,28 @@ Project Titan is a modular **1440m × 1440m interconnected 3D open-world driving
 
 ---
 
+## Real-World Urmia City Reconstruction (OpenStreetMap `ODbL 1.0`)
+- **Repeatable Pipeline**: `scripts/fetch-urmia-osm.mjs` (fetches 12 live tiles from `https://api.openstreetmap.org/api/0.6/map.json?bbox=...`, caches `scripts/data/urmia_osm_raw.json` 899.5 KB) → `public/data/urmia_city.json` (217.7 KB runtime 1:1 metric dataset, origin `37.5450°N, 45.0805°E`).
+- **Coverage Bbox**: `lat [37.5390, 37.5535]`, `lon [45.0725, 45.0905]` (`1589m × 1609m`).
+- **Exact Extracted Data Stats**:
+  - **609 real roads** (`primary`: 28, `secondary`: 28, `tertiary`: 24, `residential`: 516, `service`: 12, `living_street`: 1), **166 unique named streets**, **108 one-way**, **5 roundabouts**, **331 cul-de-sacs**, **15 narrow alleys**, **8 traffic signals**.
+  - **268 real building footprints** (`0` overlapping road corridors): `1` with OSM `height`, `1` with OSM `building:levels`, **`266` estimated heights (99.3% estimated)** based on footprint area and archetype.
+  - **14 real parks** (incl. پارک نیایش, پارک گلستان, گل نرگس), **9 surface parking lots**, **15 POIs** (incl. چهارراه مافی, چهار راه باکری, دروازه مهاباد), **`0` waterways inside this central bbox** (Shahar Chay river lies outside the fetched central bbox).
+- **Dedicated 3D Landmarks (`src/world/buildRealUrmiaCity.ts`)**:
+  - **سه گنبد ارومیه** (`-362.65, 196.72`), **مسجد جامع ارومیه** (`-425.31, -658.83`), **میدان ولایت فقیه ارومیه** (`-385.40, -879.31`), and **چهارراه مافی** welcome gantry.
+- **Mode Switch & Data Honesty**: Game defaults to **`ارومیه واقعی (OSM)`** (`worldMapMode: 'urmia'`), with live toggle back to **`تایتان (آزمایشی)`** inside `WorldMapModal` `[M]`. Attribution `© OpenStreetMap contributors (ODbL)` and height-source breakdown are displayed directly inside `WorldMapModal`.
+- **Verified Fixes from Visual Inspection**:
+  - Auto-fit Persian canvas text inside overhead signboards (zero clipping) with double-sided boards and curb placement clear of asphalt.
+  - Filtered all streetlamp & traffic-signal poles against all intersecting OSM roads (zero poles on asphalt).
+  - Positioned all landmark fast-travel spots on clear sightlines facing **سه گنبد**, **مسجد جامع**, **میدان ولایت فقیه**, and right-lane **بلوار رسالت** at **چهارراه مافی**.
+  - Hid irrelevant courtyard gate button (`بستن حیاط`) while driving in Real Urmia mode.
+
+---
+
 ## Known Bottlenecks & Next Development Phase
-1. **Large Hero GLB Download Size (`46 MB` total)**: `charger_patrol.glb` (5.3 MB), `grand_cherokee.glb` (4.2 MB), `jeep_gladiator.glb` (3.9 MB), and `charger_2012.glb` (2.0 MB) dominate initial load time on `car.t-site.ir`. Compressing with Draco/Meshopt + KTX2/WebP textures is the highest-impact load optimization.
-2. **Draw Call Count (`405 DC` at spawn)**: Merging static chunk props and reducing unique materials in `buildCourtyard.ts` / `buildOpenWorld.ts` will push hardware FPS higher and stabilize frame times.
-3. **Rigged Character GLB Integration**: Swapping the procedural capsule pedestrians in `livingWorldAI.ts` to the 7 already-staged skeletal GLBs (`Idle`, `Walk`, `Run`) via `AnimationMixer` + `SkeletonUtils.clone` (with instanced/distance LOD).
-4. **Anti-Aliasing Live Note**: Hardware WebGL MSAA cannot be changed dynamically after `WebGLRenderer` creation; currently persisted for next reload while resolution scaling updates immediately.
+1. **Expand OSM Coverage West/South**: Fetch additional tiles to include **میدان انقلاب** (`45.0647°E`), **پارک تخم مرغی**, and **رودخانه شهرچای** (`37.496°N, 44.982°E`).
+2. **Height Data Refinement**: Enrich the `266` estimated building heights with verified GIS/Overture building height datasets where available.
+3. **Large Hero GLB Download Size (`46 MB` total)**: Compress `charger_patrol.glb` (5.3 MB), `grand_cherokee.glb` (4.2 MB), `jeep_gladiator.glb` (3.9 MB), and `charger_2012.glb` (2.0 MB) via Draco/Meshopt + KTX2/WebP.
+4. **Rigged Character GLB Integration**: Swap procedural capsule pedestrians in `livingWorldAI.ts` to the 7 already-staged skeletal GLBs (`Idle`, `Walk`, `Run`).
 5. **GitHub Deployment Sync**: This container has no `.git/` or GitHub token. Use the AI Studio **GitHub** sync button to commit/push these verified changes to `main`, which triggers `.github/workflows/deploy.yml` and publishes to `https://car.t-site.ir`.
+

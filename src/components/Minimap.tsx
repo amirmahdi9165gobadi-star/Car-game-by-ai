@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
-import type { VehicleId } from '../types/game';
+import type { VehicleId, WorldMapMode } from '../types/game';
 import { WORLD_BUILDINGS, WORLD_STATIONS } from '../world/buildOpenWorld';
+import { getCachedUrmiaCityData } from '../world/realUrmiaData';
 import { WORLD_ROADS } from '../world/terrainMath';
 
 export interface MinimapTelemetry {
@@ -16,6 +17,7 @@ export interface MinimapTelemetry {
   checkpoint: { x: number; z: number } | null;
   gpsWaypoint: { x: number; z: number } | null;
   regionName: string;
+  worldMapMode?: WorldMapMode;
 }
 
 interface MinimapProps {
@@ -43,7 +45,8 @@ export function Minimap({ telemetryRef, onOpenFullMap }: MinimapProps) {
 
       const size = canvas.width;
       const half = size / 2;
-      const scale = 0.42; // ~290m visible diameter around player
+      const isUrmia = t.worldMapMode === 'urmia';
+      const scale = isUrmia ? 0.34 : 0.42;
 
       const focusX = t.inCar ? t.carX : t.playerX;
       const focusZ = t.inCar ? t.carZ : t.playerZ;
@@ -58,85 +61,137 @@ export function Minimap({ telemetryRef, onOpenFullMap }: MinimapProps) {
         half + (wz - focusZ) * scale,
       ];
 
-      // Western Ocean indicator on radar
-      const [oceanEdgeX] = toPx(-555, 0);
-      if (oceanEdgeX > 0) {
-        ctx.fillStyle = '#0e3a59';
-        ctx.fillRect(0, 0, Math.min(size, oceanEdgeX), size);
-      }
+      const urmia = isUrmia ? getCachedUrmiaCityData() : null;
+      if (urmia) {
+        // Real OSM Parks
+        ctx.fillStyle = '#1e4b2e';
+        for (const p of urmia.parks) {
+          if (p.pts.length < 3) continue;
+          ctx.beginPath();
+          p.pts.forEach(([px, pz], idx) => {
+            const [sx, sz] = toPx(px, pz);
+            if (idx === 0) ctx.moveTo(sx, sz);
+            else ctx.lineTo(sx, sz);
+          });
+          ctx.closePath();
+          ctx.fill();
+        }
 
-      // Shahar Chay River (East Urmia Mafi border)
-      const [rx0, rz0] = toPx(299, -265);
-      const [rx1, rz1] = toPx(309, 195);
-      if (rx1 >= 0 && rx0 <= size && rz1 >= 0 && rz0 <= size) {
-        ctx.fillStyle = '#125e78';
-        ctx.fillRect(rx0, rz0, rx1 - rx0, rz1 - rz0);
-      }
+        // Real OSM Buildings
+        ctx.fillStyle = '#252f3d';
+        for (const b of urmia.buildings) {
+          if (Math.abs(b.cx - focusX) > 220 || Math.abs(b.cz - focusZ) > 220) continue;
+          if (b.pts.length < 3) continue;
+          ctx.beginPath();
+          b.pts.forEach(([px, pz], idx) => {
+            const [sx, sz] = toPx(px, pz);
+            if (idx === 0) ctx.moveTo(sx, sz);
+            else ctx.lineTo(sx, sz);
+          });
+          ctx.closePath();
+          ctx.fill();
+        }
 
-      // Boosetan Niayesh Park (Mafi Urmia)
-      const [nx0, nz0] = toPx(244, -128);
-      const [nx1, nz1] = toPx(280, -84);
-      if (nx1 >= 0 && nx0 <= size && nz1 >= 0 && nz0 <= size) {
-        ctx.fillStyle = '#1e462a';
-        ctx.fillRect(nx0, nz0, nx1 - nx0, nz1 - nz0);
-      }
+        // Real OSM Roads (arterials brighter, alleys subtle)
+        for (const r of urmia.roads) {
+          if (r.pts.length < 2) continue;
+          const isMain = r.kind === 'primary' || r.kind === 'secondary' || r.kind === 'trunk';
+          ctx.strokeStyle = isMain ? '#64748b' : r.kind === 'tertiary' ? '#475569' : '#2e3846';
+          ctx.lineWidth = Math.max(1, r.width * scale);
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          r.pts.forEach(([px, pz], idx) => {
+            const [sx, sz] = toPx(px, pz);
+            if (idx === 0) ctx.moveTo(sx, sz);
+            else ctx.lineTo(sx, sz);
+          });
+          ctx.stroke();
+        }
 
-      // Roads from WORLD_ROADS
-      for (const r of WORLD_ROADS) {
-        ctx.fillStyle =
-          r.kind === 'dirt_road'
-            ? '#5e4b36'
-            : r.kind === 'runway'
-              ? '#434b57'
-              : r.kind === 'alley'
-                ? '#252c36'
-                : '#2d3540';
-        const w = r.axis === 'x' ? r.max - r.min : r.width;
-        const d = r.axis === 'x' ? r.width : r.max - r.min;
-        const cx = r.axis === 'x' ? (r.min + r.max) * 0.5 : r.coord;
-        const cz = r.axis === 'x' ? r.coord : (r.min + r.max) * 0.5;
-        const [px, pz] = toPx(cx - w / 2, cz - d / 2);
-        const pw = w * scale;
-        const pd = d * scale;
-        if (px + pw < 0 || px > size || pz + pd < 0 || pz > size) continue;
-        ctx.fillRect(px, pz, pw, pd);
-      }
+        // Urmia Landmarks
+        for (const lm of urmia.landmarks) {
+          const [lx, lz] = toPx(lm.x, lm.z);
+          if (lx < -8 || lx > size + 8 || lz < -8 || lz > size + 8) continue;
+          ctx.fillStyle = '#f59e0b';
+          ctx.beginPath();
+          ctx.arc(lx, lz, 3.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        // Classic Titan Sandbox Radar
+        const [oceanEdgeX] = toPx(-555, 0);
+        if (oceanEdgeX > 0) {
+          ctx.fillStyle = '#0e3a59';
+          ctx.fillRect(0, 0, Math.min(size, oceanEdgeX), size);
+        }
 
-      // Courtyard home marker
-      const [hx, hz] = toPx(-5.5, -7.5);
-      ctx.fillStyle = '#475569';
-      ctx.fillRect(hx, hz, 11 * scale, 15 * scale);
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(hx, hz, 11 * scale, 15 * scale);
+        const [rx0, rz0] = toPx(299, -265);
+        const [rx1, rz1] = toPx(309, 195);
+        if (rx1 >= 0 && rx0 <= size && rz1 >= 0 && rz0 <= size) {
+          ctx.fillStyle = '#125e78';
+          ctx.fillRect(rx0, rz0, rx1 - rx0, rz1 - rz0);
+        }
 
-      // Buildings
-      ctx.fillStyle = '#202935';
-      for (const b of WORLD_BUILDINGS) {
-        const [bx, bz] = toPx(b.x - b.w / 2, b.z - b.d / 2);
-        const bw = b.w * scale;
-        const bd = b.d * scale;
-        if (bx + bw < 0 || bx > size || bz + bd < 0 || bz > size) continue;
-        ctx.fillRect(bx, bz, bw, bd);
-      }
+        const [nx0, nz0] = toPx(244, -128);
+        const [nx1, nz1] = toPx(280, -84);
+        if (nx1 >= 0 && nx0 <= size && nz1 >= 0 && nz0 <= size) {
+          ctx.fillStyle = '#1e462a';
+          ctx.fillRect(nx0, nz0, nx1 - nx0, nz1 - nz0);
+        }
 
-      // Gas & Garage Stations
-      for (const st of WORLD_STATIONS) {
-        const [sx, sz] = toPx(st.x, st.z);
-        if (sx < -4 || sx > size + 4 || sz < -4 || sz > size + 4) continue;
-        ctx.fillStyle = st.kind === 'gas' ? '#f59e0b' : '#10b981';
-        ctx.fillRect(sx - 2.5, sz - 2.5, 5, 5);
-      }
+        for (const r of WORLD_ROADS) {
+          ctx.fillStyle =
+            r.kind === 'dirt_road'
+              ? '#5e4b36'
+              : r.kind === 'runway'
+                ? '#434b57'
+                : r.kind === 'alley'
+                  ? '#252c36'
+                  : '#2d3540';
+          const w = r.axis === 'x' ? r.max - r.min : r.width;
+          const d = r.axis === 'x' ? r.width : r.max - r.min;
+          const cx = r.axis === 'x' ? (r.min + r.max) * 0.5 : r.coord;
+          const cz = r.axis === 'x' ? r.coord : (r.min + r.max) * 0.5;
+          const [px, pz] = toPx(cx - w / 2, cz - d / 2);
+          const pw = w * scale;
+          const pd = d * scale;
+          if (px + pw < 0 || px > size || pz + pd < 0 || pz > size) continue;
+          ctx.fillRect(px, pz, pw, pd);
+        }
 
-      // World Vehicles (when parked)
-      ctx.fillStyle = '#38bdf8';
-      for (const v of t.vehicles) {
-        if (v.active && t.inCar) continue;
-        const [vx, vz] = toPx(v.x, v.z);
-        if (vx < -4 || vx > size + 4 || vz < -4 || vz > size + 4) continue;
-        ctx.beginPath();
-        ctx.arc(vx, vz, 2.8, 0, Math.PI * 2);
-        ctx.fill();
+        const [hx, hz] = toPx(-5.5, -7.5);
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(hx, hz, 11 * scale, 15 * scale);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(hx, hz, 11 * scale, 15 * scale);
+
+        ctx.fillStyle = '#202935';
+        for (const b of WORLD_BUILDINGS) {
+          const [bx, bz] = toPx(b.x - b.w / 2, b.z - b.d / 2);
+          const bw = b.w * scale;
+          const bd = b.d * scale;
+          if (bx + bw < 0 || bx > size || bz + bd < 0 || bz > size) continue;
+          ctx.fillRect(bx, bz, bw, bd);
+        }
+
+        for (const st of WORLD_STATIONS) {
+          const [sx, sz] = toPx(st.x, st.z);
+          if (sx < -4 || sx > size + 4 || sz < -4 || sz > size + 4) continue;
+          ctx.fillStyle = st.kind === 'gas' ? '#f59e0b' : '#10b981';
+          ctx.fillRect(sx - 2.5, sz - 2.5, 5, 5);
+        }
+
+        ctx.fillStyle = '#38bdf8';
+        for (const v of t.vehicles) {
+          if (v.active && t.inCar) continue;
+          const [vx, vz] = toPx(v.x, v.z);
+          if (vx < -4 || vx > size + 4 || vz < -4 || vz > size + 4) continue;
+          ctx.beginPath();
+          ctx.arc(vx, vz, 2.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
 
       // AI Traffic dots
@@ -149,7 +204,7 @@ export function Minimap({ telemetryRef, onOpenFullMap }: MinimapProps) {
         ctx.fill();
       }
 
-      // Helper for clamped compass edge pins
+      // Clamped compass pins
       const drawTargetPin = (wx: number, wz: number, fill: string) => {
         const [mx, mz] = toPx(wx, wz);
         const dx = mx - half;
@@ -170,7 +225,7 @@ export function Minimap({ telemetryRef, onOpenFullMap }: MinimapProps) {
       if (t.gpsWaypoint) drawTargetPin(t.gpsWaypoint.x, t.gpsWaypoint.z, '#a855f7');
       if (t.checkpoint) drawTargetPin(t.checkpoint.x, t.checkpoint.z, '#22d3ee');
 
-      // Center heading arrow
+      // Center player heading arrow
       ctx.save();
       ctx.translate(half, half);
       const screenAngle = Math.atan2(Math.cos(heading), Math.sin(heading));
@@ -204,7 +259,7 @@ export function Minimap({ telemetryRef, onOpenFullMap }: MinimapProps) {
         height={126}
         className="w-[98px] h-[98px] sm:w-[126px] sm:h-[126px] block"
       />
-      <div className="absolute bottom-1 right-1.5 text-[9px] font-bold text-[#cbd5e1] pointer-events-none bg-black/55 px-1 rounded">
+      <div className="absolute bottom-1 right-1.5 text-[9px] font-bold text-[#cbd5e1] pointer-events-none bg-black/65 px-1 rounded">
         نقشه [M]
       </div>
     </button>

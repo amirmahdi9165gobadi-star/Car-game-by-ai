@@ -8,6 +8,7 @@ interface CarDrivingControllerProps {
   headlightsOn: boolean;
   sirenOn: boolean;
   gateOpen: boolean;
+  hideGateButton?: boolean;
   doorOpen: boolean;
   selectedVehicle: VehicleId;
   transmission: TransmissionMode;
@@ -43,6 +44,7 @@ export function CarDrivingController({
   headlightsOn,
   sirenOn,
   gateOpen,
+  hideGateButton = false,
   doorOpen,
   selectedVehicle,
   transmission,
@@ -449,22 +451,24 @@ export function CarDrivingController({
             </button>
           )}
 
-          <button
-            type="button"
-            tabIndex={-1}
-            data-testid="controller-gate-btn"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onToggleGate();
-            }}
-            className={`h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg text-[10px] sm:text-[11px] font-bold border whitespace-nowrap cursor-pointer ${
-              gateOpen
-                ? 'border-[#1fb8c9] bg-[#1fb8c9]/25 text-[#67e8f9]'
-                : 'border-white/15 bg-[#12161c]/90 text-white hover:bg-[#222933]'
-            }`}
-          >
-            {gateOpen ? 'بستن حیاط' : 'درب حیاط'}
-          </button>
+          {!hideGateButton && (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="controller-gate-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleGate();
+              }}
+              className={`h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg text-[10px] sm:text-[11px] font-bold border whitespace-nowrap cursor-pointer ${
+                gateOpen
+                  ? 'border-[#1fb8c9] bg-[#1fb8c9]/25 text-[#67e8f9]'
+                  : 'border-white/15 bg-[#12161c]/90 text-white hover:bg-[#222933]'
+              }`}
+            >
+              {gateOpen ? 'بستن حیاط' : 'درب حیاط'}
+            </button>
+          )}
 
           <button
             type="button"

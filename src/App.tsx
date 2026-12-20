@@ -38,6 +38,7 @@ import {
   type VehicleId,
   type VehicleUpgrades,
   type WeatherMode,
+  type WorldMapMode,
 } from './types/game';
 
 const INITIAL_HUD: HudSnapshot = {
@@ -165,6 +166,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDayPreset>('day');
   const [weather, setWeather] = useState<WeatherMode>('clear');
+  const [worldMapMode, setWorldMapMode] = useState<WorldMapMode>('urmia');
 
   const [hasTouch, setHasTouch] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -928,6 +930,11 @@ export default function App() {
               telemetryRef={minimapTelemetryRef}
               discoveredRegions={saveState.discoveredRegions}
               gpsWaypoint={hud.gpsWaypoint}
+              worldMapMode={worldMapMode}
+              onSetWorldMapMode={(mode) => {
+                setWorldMapMode(mode);
+                controllerRef.current?.setWorldMapMode(mode);
+              }}
               onSetGpsWaypoint={(pos) => controllerRef.current?.setGpsWaypoint(pos)}
               onTeleportTo={(x, z, yaw) => controllerRef.current?.teleportTo(x, z, yaw)}
               onClose={() => setMapOpen(false)}
@@ -1054,6 +1061,7 @@ export default function App() {
               headlightsOn={hud.headlightsOn}
               sirenOn={hud.sirenOn}
               gateOpen={hud.gateOpen}
+              hideGateButton={worldMapMode === 'urmia'}
               doorOpen={hud.doorOpen}
               selectedVehicle={selectedVehicle}
               transmission={hud.transmission}

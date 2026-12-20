@@ -180,6 +180,9 @@ export class LivingWorldAIManager {
   private activeCarLimit = 18;
   private activePedLimit = 18;
   private lodTick = 0;
+  private carLoops: [number, number][][] = LOOPS;
+  private pedLoops: [number, number][][] = SIDEWALK_LOOPS;
+  private flatGround = false;
 
   constructor(assets: LoadedVehicleAssets, isSoftwareGl: boolean) {
     this.root.name = 'living-world-ai';
@@ -451,6 +454,56 @@ export class LivingWorldAIManager {
     });
   }
 
+  public setRoutes(
+    carLoops: [number, number][][],
+    pedLoops: [number, number][][],
+    flatGround: boolean
+  ): void {
+    this.carLoops = carLoops.length > 0 ? carLoops : LOOPS;
+    this.pedLoops = pedLoops.length > 0 ? pedLoops : SIDEWALK_LOOPS;
+    this.flatGround = flatGround;
+
+    this.cars.forEach((c, idx) => {
+      const loopIdx = idx % this.carLoops.length;
+      const loop = this.carLoops[loopIdx];
+      const wpIdx = idx % Math.max(1, loop.length);
+      const nextIdx = (wpIdx + 1) % loop.length;
+      const [sx, sz] = loop[wpIdx];
+      const [nx, nz] = loop[nextIdx];
+      c.loopIndex = loopIdx;
+      c.waypointIndex = nextIdx;
+      c.x = sx;
+      c.z = sz;
+      c.y = flatGround ? 0 : getTerrainHeight(sx, sz);
+      c.yaw = Math.atan2(nx - sx, nz - sz);
+      c.currentSpeed = c.cruiseSpeed * 0.7;
+      c.stunnedTimer = 0;
+      c.knockVx = 0;
+      c.knockVz = 0;
+      c.mesh.position.set(c.x, c.y, c.z);
+      c.mesh.rotation.set(0, c.yaw, 0);
+    });
+
+    this.pedestrians.forEach((p, idx) => {
+      const loopIdx = idx % this.pedLoops.length;
+      const loop = this.pedLoops[loopIdx];
+      const wpIdx = idx % Math.max(1, loop.length);
+      const [sx, sz] = loop[wpIdx];
+      p.loopIndex = loopIdx;
+      p.wpIndex = (wpIdx + 1) % loop.length;
+      p.x = sx;
+      p.z = sz;
+      p.knockedTimer = 0;
+      p.knockVx = 0;
+      p.knockVz = 0;
+      p.root.position.set(sx, flatGround ? 0 : getTerrainHeight(sx, sz), sz);
+    });
+  }
+
+  public resetDefaultRoutes(): void {
+    this.setRoutes(LOOPS, SIDEWALK_LOOPS, false);
+  }
+
   public getStats(): { activeTraffic: number; activePeds: number } {
     return {
       activeTraffic: Math.min(this.activeCarLimit, this.cars.length),
@@ -469,8 +522,8 @@ export class LivingWorldAIManager {
     // 1. Update AI Traffic Vehicles (3-tier Distance LOD + real collision impulse recovery!)
     for (let i = 0; i < this.activeCarLimit && i < this.cars.length; i++) {
       const car = this.cars[i];
-      const loop = LOOPS[car.loopIndex];
-      const target = loop[car.waypointIndex];
+      const loop = this.carLoops[car.loopIndex % this.carLoops.length];
+      const target = loop[car.waypointIndex % loop.length];
 
       if (car.stunnedTimer > 0) {
         car.stunnedTimer = Math.max(0, car.stunnedTimer - dt);
@@ -546,7 +599,7 @@ export class LivingWorldAIManager {
       if (isVisible) {
         const isNear = distSq < 65 * 65;
         if (isNear || ((this.lodTick + i) & 1) === 0) {
-          car.y = getTerrainHeight(car.x, car.z);
+          car.y = this.flatGround ? 0 : getTerrainHeight(car.x, car.z);
         }
         car.wheelSpin += (car.currentSpeed / 0.34) * dt;
         car.mesh.position.set(car.x, car.y, car.z);
@@ -589,8 +642,8 @@ export class LivingWorldAIManager {
         } else if (p.pauseTimer > 0) {
           p.pauseTimer = Math.max(0, p.pauseTimer - dt);
         } else {
-          const loop = SIDEWALK_LOOPS[p.loopIndex];
-          const target = loop[p.wpIndex];
+          const loop = this.pedLoops[p.loopIndex % this.pedLoops.length];
+          const target = loop[p.wpIndex % loop.length];
           const dx = target[0] - p.x;
           const dz = target[1] - p.z;
           if (Math.hypot(dx, dz) < 1.2) {
@@ -620,7 +673,7 @@ export class LivingWorldAIManager {
       if (pedVisible) {
         const isNear = distPlayer < 55;
         if (isNear || ((this.lodTick + i) & 1) === 0) {
-          const py = getTerrainHeight(p.x, p.z);
+          const py = this.flatGround ? 0 : getTerrainHeight(p.x, p.z);
           p.root.position.set(p.x, py, p.z);
         } else {
           p.root.position.x = p.x;
