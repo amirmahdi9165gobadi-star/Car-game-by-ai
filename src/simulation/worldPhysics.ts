@@ -21,6 +21,8 @@ import {
   getTerrainNormal,
   getWaterSurfaceHeight,
 } from '../world/terrainMath';
+import { getUrmiaTerrainHeight, getUrmiaTerrainNormal } from '../world/urmiaTerrain';
+import { getUrmiaRoadSurfaceOffset } from '../world/realUrmiaData';
 
 export type PlayMode = 'foot' | 'car';
 export type CarCameraMode = CameraMode;
@@ -205,23 +207,34 @@ export const COURTYARD_BOUNDS = {
 };
 
 export const CITY_WORLD_BOUNDS = OPEN_WORLD_BOUNDS;
-export const URMIA_WORLD_BOUNDS = {
-  minX: -760,
-  maxX: 880,
-  minZ: -950,
-  maxZ: 760,
+export let URMIA_WORLD_BOUNDS = {
+  minX: -6028,
+  maxX: 2409,
+  minZ: -3312,
+  maxZ: 4088,
 };
+
+export function setUrmiaWorldBounds(bounds: {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}): void {
+  URMIA_WORLD_BOUNDS = { ...bounds };
+}
 
 function isUrmiaMode(world?: { mapMode?: WorldMapMode }): boolean {
   return world?.mapMode === 'urmia';
 }
 
 function getWorldGroundHeight(world: WorldState, x: number, z: number): number {
-  return isUrmiaMode(world) ? 0 : getTerrainHeight(x, z);
+  return isUrmiaMode(world)
+    ? getUrmiaTerrainHeight(x, z) + getUrmiaRoadSurfaceOffset(x, z)
+    : getTerrainHeight(x, z);
 }
 
 function getWorldGroundNormal(world: WorldState, x: number, z: number) {
-  return isUrmiaMode(world) ? { nx: 0, ny: 1, nz: 0 } : getTerrainNormal(x, z);
+  return isUrmiaMode(world) ? getUrmiaTerrainNormal(x, z) : getTerrainNormal(x, z);
 }
 
 function getWorldSurface(world: WorldState, x: number, z: number): SurfaceType {
@@ -642,7 +655,9 @@ export function stepPlayerMovement(
     world.player.z += groundNormal.nz * 5.2 * dt;
   }
 
-  const groundY = isUrmiaMode(world) ? 0 : getWalkableGroundHeight(world.player.x, world.player.z);
+  const groundY = isUrmiaMode(world)
+    ? getUrmiaTerrainHeight(world.player.x, world.player.z) + getUrmiaRoadSurfaceOffset(world.player.x, world.player.z)
+    : getWalkableGroundHeight(world.player.x, world.player.z);
   world.player.inWater = groundY < -0.5;
   const minFloorY = Math.max(-0.55, groundY);
 
@@ -1056,7 +1071,10 @@ function stepCarPhysicsSingle(
           (1.6 * waterSubmerged * absFwdPre + 0.28 * waterSubmerged * absFwdPre * absFwdPre) *
           massHydroFactor
         : 0;
-    longAccel -= aeroDrag + (absFwdPre > 0.1 ? rolling : 0) + waterDragLong;
+    // Newtonian slope gravity along vehicle forward axis (uphill resists, downhill accelerates)
+    const gNorm = getWorldGroundNormal(world, car.x, car.z);
+    const slopeAccel = 9.81 * (sinInit * gNorm.nx + cosInit * gNorm.nz);
+    longAccel += slopeAccel - (aeroDrag + (absFwdPre > 0.1 ? rolling : 0) + waterDragLong);
     car.longAccel = longAccel;
 
     const topCap = tuned.topSpeedMs * (0.72 + 0.28 * engineDamageMult);
@@ -1514,9 +1532,12 @@ function stepCarPhysicsSingle(
   }
 
   // Real 4-Wheel Spring-Damper Vertical Suspension
+  // Remove steady-slope elevation gain/loss so climbing real hills NEVER slams suspHeave below the road!
   const groundDelta = car.grounded && prevGrounded ? car.y - prevCarY : 0;
-  if (Math.abs(groundDelta) > 0.0002) {
-    car.suspHeave -= Math.max(-0.14, Math.min(0.14, groundDelta * 0.85));
+  const expectedSlopeDelta = car.grounded && prevGrounded ? Math.sin(-car.pitch) * car.speed * dt : 0;
+  const bumpDelta = groundDelta - expectedSlopeDelta;
+  if (Math.abs(bumpDelta) > 0.0004) {
+    car.suspHeave -= Math.max(-0.10, Math.min(0.10, bumpDelta * 0.72));
   }
 
   const stiffK = spec.suspensionStiffness * (1 + upgrades.suspensionLevel * 0.14) * 2.45;
@@ -1721,7 +1742,9 @@ export function exitCar(
   const bounded = clampToWorldBounds(ex, ez, playerRadius, world.gateOpen, world.mapMode);
   world.player.x = bounded.x;
   world.player.z = bounded.z;
-  world.player.y = isUrmiaMode(world) ? 0 : getWalkableGroundHeight(bounded.x, bounded.z);
+  world.player.y = isUrmiaMode(world)
+    ? getUrmiaTerrainHeight(bounded.x, bounded.z) + getUrmiaRoadSurfaceOffset(bounded.x, bounded.z)
+    : getWalkableGroundHeight(bounded.x, bounded.z);
   world.player.vy = 0;
   world.player.grounded = true;
   world.player.yaw = world.car.yaw - Math.PI * 0.45;

@@ -1,0 +1,47 @@
+{
+  "city": "Urmia, Iran (ارومیه واقعی)",
+  "crs": "EPSG:32638",
+  "originLat": 37.5450,
+  "originLon": 45.0805,
+  "bbox": {
+    "minLat": 37.5080,
+    "maxLat": 37.5750,
+    "minLon": 45.0120,
+    "maxLon": 45.1080
+  },
+  "outerBbox": {
+    "minLat": 37.4500,
+    "maxLat": 37.6380,
+    "minLon": 44.9200,
+    "maxLon": 45.2050
+  },
+  "osmTiles": {
+    "cols": 7,
+    "rows": 6
+  },
+  "dem": {
+    "source": "AWS Open Data / Mapzen Terrarium Elevation Tiles z14 (SRTM, GMTED, ETOPO)",
+    "tileUrl": "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png",
+    "copernicusGlo30Ref": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N37_00_E045_00_DEM/Copernicus_DSM_COG_10_N37_00_E045_00_DEM.tif",
+    "innerZoom": 14,
+    "outerZoom": 12,
+    "innerCols": 121,
+    "innerRows": 107,
+    "outerCols": 61,
+    "outerRows": 53
+  },
+  "imagery": {
+    "sentinel2": {
+      "label": "EOX Sentinel-2 Cloudless 2023",
+      "attribution": "Sentinel-2 cloudless - https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2023)",
+      "license": "CC BY 4.0",
+      "tileUrl": "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2023_3857/default/g/{z}/{y}/{x}.jpg"
+    },
+    "esri": {
+      "label": "Esri World Imagery",
+      "attribution": "Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics",
+      "license": "Esri online attribution-only (not redistributed)",
+      "tileUrl": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+    }
+  }
+}

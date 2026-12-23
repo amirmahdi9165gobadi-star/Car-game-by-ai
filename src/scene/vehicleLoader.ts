@@ -155,6 +155,77 @@ let sharedLoadingManager: THREE.LoadingManager | null = null;
 let sharedDracoLoader: DRACOLoader | null = null;
 let sharedGltfLoader: GLTFLoader | null = null;
 
+const GLTF_FILTER_MAP: Record<number, THREE.MagnificationTextureFilter | THREE.MinificationTextureFilter> = {
+  9728: THREE.NearestFilter,
+  9729: THREE.LinearFilter,
+  9984: THREE.NearestMipmapNearestFilter,
+  9985: THREE.LinearMipmapNearestFilter,
+  9986: THREE.NearestMipmapLinearFilter,
+  9987: THREE.LinearMipmapLinearFilter,
+};
+
+const GLTF_WRAP_MAP: Record<number, THREE.Wrapping> = {
+  33071: THREE.ClampToEdgeWrapping,
+  33648: THREE.MirroredRepeatWrapping,
+  10497: THREE.RepeatWrapping,
+};
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error ?? new Error('FileReader failed'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function decodeEmbeddedImageSource(blob: Blob): Promise<THREE.Texture | null> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(blob, {
+        premultiplyAlpha: 'none',
+        colorSpaceConversion: 'none',
+      });
+      const tex = new THREE.Texture(bitmap);
+      tex.needsUpdate = true;
+      return tex;
+    } catch {
+      try {
+        const bitmap = await createImageBitmap(blob);
+        const tex = new THREE.Texture(bitmap);
+        tex.needsUpdate = true;
+        return tex;
+      } catch {
+        // Fall through to HTMLImageElement + data URL fallback (zero blob: URL usage)
+      }
+    }
+  }
+
+  try {
+    const dataUrl = await blobToDataUrl(blob);
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Image decode failed'));
+      el.src = dataUrl;
+    });
+    const tex = new THREE.Texture(img);
+    tex.needsUpdate = true;
+    return tex;
+  } catch {
+    return null;
+  }
+}
+
+let _fallbackWhiteTex: THREE.DataTexture | null = null;
+function getFallbackWhiteTexture(): THREE.DataTexture {
+  if (!_fallbackWhiteTex) {
+    _fallbackWhiteTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    _fallbackWhiteTex.needsUpdate = true;
+  }
+  return _fallbackWhiteTex;
+}
+
 function getSharedGltfLoader(): GLTFLoader {
   if (!sharedGltfLoader) {
     sharedLoadingManager = new THREE.LoadingManager();
@@ -163,6 +234,85 @@ function getSharedGltfLoader(): GLTFLoader {
     sharedDracoLoader.preload();
     sharedGltfLoader = new GLTFLoader(sharedLoadingManager);
     sharedGltfLoader.setDRACOLoader(sharedDracoLoader);
+
+    // Decode embedded GLB bufferView textures directly from memory without creating/fetching blob: URLs
+    // (avoids `THREE.GLTFLoader: Couldn't load texture blob:...` in sandboxed iframes & strict CSP browsers).
+    sharedGltfLoader.register((parser) => {
+      const decodedSourceCache = new Map<number, Promise<THREE.Texture | null>>();
+      const configuredTextureCache = new Map<string, Promise<THREE.Texture>>();
+
+      return {
+        name: 'TITAN_safe_embedded_textures',
+        loadTexture(textureIndex: number): Promise<THREE.Texture> | null {
+          const json = parser.json as {
+            textures?: Array<{ name?: string; source?: number; sampler?: number; extensions?: Record<string, unknown> }>;
+            images?: Array<{ name?: string; uri?: string; bufferView?: number; mimeType?: string }>;
+            samplers?: Array<{ magFilter?: number; minFilter?: number; wrapS?: number; wrapT?: number }>;
+          };
+          const textureDef = json.textures?.[textureIndex];
+          if (!textureDef || textureDef.source === undefined) return null;
+          // Let specialized KHR/EXT texture extensions handle WebP/AVIF/KTX2
+          if (
+            textureDef.extensions &&
+            ('KHR_texture_basisu' in textureDef.extensions ||
+              'EXT_texture_webp' in textureDef.extensions ||
+              'EXT_texture_avif' in textureDef.extensions)
+          ) {
+            return null;
+          }
+          const sourceIndex = textureDef.source;
+          const sourceDef = json.images?.[sourceIndex];
+          if (!sourceDef || sourceDef.bufferView === undefined || sourceDef.uri !== undefined) {
+            return null;
+          }
+
+          const cacheKey = `${sourceDef.bufferView}:${textureDef.sampler ?? 'default'}`;
+          const cachedTex = configuredTextureCache.get(cacheKey);
+          if (cachedTex) return cachedTex;
+
+          let basePromise = decodedSourceCache.get(sourceIndex);
+          if (!basePromise) {
+            basePromise = parser
+              .getDependency('bufferView', sourceDef.bufferView)
+              .then((bufferView: ArrayBuffer) => {
+                const blob = new Blob([bufferView], { type: sourceDef.mimeType || 'image/png' });
+                return decodeEmbeddedImageSource(blob);
+              })
+              .catch(() => null);
+            decodedSourceCache.set(sourceIndex, basePromise);
+          }
+
+          const texPromise = basePromise.then((baseTex): THREE.Texture => {
+            const texture = (baseTex ?? getFallbackWhiteTexture()).clone();
+            texture.flipY = false;
+            texture.name = textureDef.name || sourceDef.name || '';
+            texture.userData.mimeType = sourceDef.mimeType;
+
+            const sampler = (textureDef.sampler !== undefined ? json.samplers?.[textureDef.sampler] : undefined) ?? {};
+            texture.magFilter =
+              (sampler.magFilter !== undefined
+                ? (GLTF_FILTER_MAP[sampler.magFilter] as THREE.MagnificationTextureFilter | undefined)
+                : undefined) ?? THREE.LinearFilter;
+            texture.minFilter =
+              (sampler.minFilter !== undefined ? GLTF_FILTER_MAP[sampler.minFilter] : undefined) ??
+              THREE.LinearMipmapLinearFilter;
+            texture.wrapS =
+              (sampler.wrapS !== undefined ? GLTF_WRAP_MAP[sampler.wrapS] : undefined) ?? THREE.RepeatWrapping;
+            texture.wrapT =
+              (sampler.wrapT !== undefined ? GLTF_WRAP_MAP[sampler.wrapT] : undefined) ?? THREE.RepeatWrapping;
+            texture.generateMipmaps =
+              texture.minFilter !== THREE.NearestFilter && texture.minFilter !== THREE.LinearFilter;
+            texture.needsUpdate = true;
+
+            parser.associations.set(texture, { textures: textureIndex });
+            return texture;
+          });
+
+          configuredTextureCache.set(cacheKey, texPromise);
+          return texPromise;
+        },
+      };
+    });
   }
   return sharedGltfLoader;
 }

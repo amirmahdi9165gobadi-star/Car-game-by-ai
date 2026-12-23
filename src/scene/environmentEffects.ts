@@ -16,7 +16,8 @@ export interface EnvironmentEffectsRig {
     carX: number,
     carY: number,
     carZ: number,
-    waterDepth?: number
+    waterDepth?: number,
+    isRealWorldScale?: boolean
   ) => void;
   dispose: () => void;
 }
@@ -162,8 +163,22 @@ export function createEnvironmentEffects(
   let lastConfigKey = '';
 
   return {
-    update(dt, camX, camZ, timeOfDay, weather, quality, carSpeed, carDrift, carX, carY, carZ, waterDepth = 0) {
-      const configKey = `${timeOfDay}|${weather}|${quality}`;
+    update(
+      dt,
+      camX,
+      camZ,
+      timeOfDay,
+      weather,
+      quality,
+      carSpeed,
+      carDrift,
+      carX,
+      carY,
+      carZ,
+      waterDepth = 0,
+      isRealWorldScale = false
+    ) {
+      const configKey = `${timeOfDay}|${weather}|${quality}|${isRealWorldScale ? 1 : 0}`;
       const isRain = weather === 'rain' || weather === 'heavy_rain';
       const isHeavyRain = weather === 'heavy_rain';
       const isOvercast = weather === 'cloudy' || weather === 'fog' || isRain;
@@ -260,10 +275,17 @@ export function createEnvironmentEffects(
         }
         if (scene.fog instanceof THREE.Fog) {
           scene.fog.color.copy(_targetFog);
-          const qualityFar =
-            quality === 'low' ? 240 : quality === 'medium' ? 380 : quality === 'high' ? 540 : 760;
-          scene.fog.near = isFog ? 18 : isRain ? 32 : 85;
-          scene.fog.far = isFog ? 120 : isRain ? Math.min(220, qualityFar) : qualityFar;
+          if (isRealWorldScale) {
+            const urmiaFar =
+              quality === 'low' ? 3200 : quality === 'medium' ? 5800 : quality === 'high' ? 9200 : 12500;
+            scene.fog.near = isFog ? 35 : isRain ? 65 : 760;
+            scene.fog.far = isFog ? 220 : isRain ? Math.min(480, urmiaFar) : urmiaFar;
+          } else {
+            const qualityFar =
+              quality === 'low' ? 240 : quality === 'medium' ? 380 : quality === 'high' ? 540 : 760;
+            scene.fog.near = isFog ? 18 : isRain ? 32 : 85;
+            scene.fog.far = isFog ? 120 : isRain ? Math.min(220, qualityFar) : qualityFar;
+          }
         }
 
         sunLight.color.copy(_targetSun);

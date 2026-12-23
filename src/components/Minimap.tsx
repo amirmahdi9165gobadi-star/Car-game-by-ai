@@ -63,10 +63,20 @@ export function Minimap({ telemetryRef, onOpenFullMap }: MinimapProps) {
 
       const urmia = isUrmia ? getCachedUrmiaCityData() : null;
       if (urmia) {
+        const viewHalfWorld = half / scale + 60;
+        const inView = (px: number, pz: number) =>
+          Math.abs(px - focusX) <= viewHalfWorld && Math.abs(pz - focusZ) <= viewHalfWorld;
+        const polyNearView = (pts: [number, number][]) => {
+          for (let i = 0; i < pts.length; i += Math.max(1, Math.floor(pts.length / 6))) {
+            if (inView(pts[i][0], pts[i][1])) return true;
+          }
+          return false;
+        };
+
         // Real OSM Parks
         ctx.fillStyle = '#1e4b2e';
         for (const p of urmia.parks) {
-          if (p.pts.length < 3) continue;
+          if (p.pts.length < 3 || !polyNearView(p.pts)) continue;
           ctx.beginPath();
           p.pts.forEach(([px, pz], idx) => {
             const [sx, sz] = toPx(px, pz);
@@ -77,10 +87,38 @@ export function Minimap({ telemetryRef, onOpenFullMap }: MinimapProps) {
           ctx.fill();
         }
 
+        // Real OSM Waterways (Shahr Chay river, canals) & Water Polygons (Ellar Baghi lake)
+        ctx.fillStyle = '#126487';
+        for (const wp of urmia.waterPolygons || []) {
+          if (wp.pts.length < 3 || !polyNearView(wp.pts)) continue;
+          ctx.beginPath();
+          wp.pts.forEach(([px, pz], idx) => {
+            const [sx, sz] = toPx(px, pz);
+            if (idx === 0) ctx.moveTo(sx, sz);
+            else ctx.lineTo(sx, sz);
+          });
+          ctx.closePath();
+          ctx.fill();
+        }
+        for (const ww of urmia.waterways) {
+          if (ww.pts.length < 2 || !polyNearView(ww.pts)) continue;
+          ctx.strokeStyle = '#1782ab';
+          ctx.lineWidth = Math.max(2, ww.width * scale);
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          ww.pts.forEach(([px, pz], idx) => {
+            const [sx, sz] = toPx(px, pz);
+            if (idx === 0) ctx.moveTo(sx, sz);
+            else ctx.lineTo(sx, sz);
+          });
+          ctx.stroke();
+        }
+
         // Real OSM Buildings
         ctx.fillStyle = '#252f3d';
         for (const b of urmia.buildings) {
-          if (Math.abs(b.cx - focusX) > 220 || Math.abs(b.cz - focusZ) > 220) continue;
+          if (Math.abs(b.cx - focusX) > viewHalfWorld + 40 || Math.abs(b.cz - focusZ) > viewHalfWorld + 40) continue;
           if (b.pts.length < 3) continue;
           ctx.beginPath();
           b.pts.forEach(([px, pz], idx) => {
@@ -92,16 +130,22 @@ export function Minimap({ telemetryRef, onOpenFullMap }: MinimapProps) {
           ctx.fill();
         }
 
-        // Real OSM Roads (arterials brighter, alleys subtle)
+        // Real OSM Roads (fast per-segment viewport culling for 10,939+ roads!)
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
         for (const r of urmia.roads) {
-          if (r.pts.length < 2) continue;
-          const isMain = r.kind === 'primary' || r.kind === 'secondary' || r.kind === 'trunk';
-          ctx.strokeStyle = isMain ? '#64748b' : r.kind === 'tertiary' ? '#475569' : '#2e3846';
+          const pts = r.pts;
+          if (pts.length < 2) continue;
+          // Quick bounding reject using first/last/mid
+          const p0 = pts[0];
+          const pM = pts[Math.floor(pts.length / 2)];
+          const pL = pts[pts.length - 1];
+          if (!inView(p0[0], p0[1]) && !inView(pM[0], pM[1]) && !inView(pL[0], pL[1])) continue;
+          const isMain = r.kind === 'trunk' || r.kind === 'primary' || r.kind === 'secondary' || r.kind.endsWith('_link');
+          ctx.strokeStyle = r.bridge ? '#94a3b8' : isMain ? '#64748b' : r.kind === 'tertiary' ? '#475569' : '#2e3846';
           ctx.lineWidth = Math.max(1, r.width * scale);
-          ctx.lineCap = 'round';
-          ctx.lineJoin = 'round';
           ctx.beginPath();
-          r.pts.forEach(([px, pz], idx) => {
+          pts.forEach(([px, pz], idx) => {
             const [sx, sz] = toPx(px, pz);
             if (idx === 0) ctx.moveTo(sx, sz);
             else ctx.lineTo(sx, sz);

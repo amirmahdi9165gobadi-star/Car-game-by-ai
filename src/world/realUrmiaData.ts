@@ -1,6 +1,8 @@
 import type { SpatialAABB } from '../engine/spatialGrid';
 
 export type BuildingHeightSource = 'osm_height' | 'osm_levels' | 'estimated';
+export type RoadWidthSource = 'osm_width' | 'osm_lanes' | 'class_estimate';
+export type DataProvenanceTier = 'verified' | 'partial' | 'estimated';
 
 export type UrmiaBuildingArchetype =
   | 'religious'
@@ -13,24 +15,34 @@ export type UrmiaBuildingArchetype =
   | 'house'
   | 'residential';
 
+export type UrmiaRoadKind =
+  | 'motorway'
+  | 'motorway_link'
+  | 'trunk'
+  | 'trunk_link'
+  | 'primary'
+  | 'primary_link'
+  | 'secondary'
+  | 'secondary_link'
+  | 'tertiary'
+  | 'tertiary_link'
+  | 'unclassified'
+  | 'residential'
+  | 'living_street'
+  | 'service'
+  | 'pedestrian'
+  | 'track'
+  | 'road';
+
 export interface UrmiaRoad {
   id: number;
-  kind:
-    | 'motorway'
-    | 'trunk'
-    | 'primary'
-    | 'secondary'
-    | 'tertiary'
-    | 'unclassified'
-    | 'residential'
-    | 'living_street'
-    | 'service'
-    | 'pedestrian'
-    | 'track';
+  kind: UrmiaRoadKind;
   name: string;
   oneway: boolean;
   lanes: number;
   width: number;
+  widthSource?: RoadWidthSource;
+  dataTier?: DataProvenanceTier;
   roundabout: boolean;
   bridge: boolean;
   surface: string;
@@ -46,6 +58,7 @@ export interface UrmiaBuilding {
   height: number;
   levels: number;
   heightSource: BuildingHeightSource;
+  dataTier?: DataProvenanceTier;
   roofShape: string;
   area: number;
   cx: number;
@@ -86,22 +99,39 @@ export interface UrmiaPoi {
   z: number;
 }
 
+export interface UrmiaBounds {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
 export interface UrmiaCityMeta {
   city: string;
+  crs?: string;
   source: string;
   originLat: number;
   originLon: number;
+  originUtmEasting?: number;
+  originUtmNorthing?: number;
   metersPerDegLat: number;
   metersPerDegLon: number;
   bbox: { minLat: number; maxLat: number; minLon: number; maxLon: number };
+  bounds?: UrmiaBounds;
   widthMeters: number;
   depthMeters: number;
   stats: {
     roads: number;
+    totalRoadLengthKm?: number;
+    roadsWidthOsm?: number;
+    roadsWidthLanes?: number;
+    roadsWidthEstimated?: number;
     uniqueNamedStreets: number;
     narrowAlleys: number;
+    linkRoads?: number;
     onewayRoads: number;
     roundabouts: number;
+    bridges?: number;
     culDeSacs: number;
     buildings: number;
     buildingsSkippedRoadOverlap: number;
@@ -109,9 +139,13 @@ export interface UrmiaCityMeta {
     buildingsOsmLevels: number;
     buildingsEstimatedHeight: number;
     parks: number;
+    landuses?: number;
     parkings: number;
     waterways: number;
+    waterPolygons?: number;
     trafficSignals: number;
+    crossings?: number;
+    busStops?: number;
     pois: number;
   };
   sampleNamedStreets: string[];
@@ -123,9 +157,13 @@ export interface UrmiaCityData {
   roads: UrmiaRoad[];
   buildings: UrmiaBuilding[];
   parks: UrmiaPolygonFeature[];
+  landuses?: UrmiaPolygonFeature[];
   parkings: UrmiaPolygonFeature[];
   waterways: UrmiaWaterway[];
+  waterPolygons?: UrmiaPolygonFeature[];
   signals: [number, number][];
+  crossings?: [number, number][];
+  busStops?: [number, number][];
   pois: UrmiaPoi[];
 }
 
@@ -142,6 +180,8 @@ export async function loadUrmiaCityData(): Promise<UrmiaCityData> {
     })
     .then((data) => {
       _cachedData = data;
+      // Pre-warm O(1) road spatial hash index immediately after parse
+      getRoadSpatialIndex(data);
       return data;
     });
   return _loadingPromise;
@@ -152,19 +192,45 @@ export function getCachedUrmiaCityData(): UrmiaCityData | null {
 }
 
 /**
- * Default player vehicle spawn right on real OpenStreetMap Resalat Blvd
- * approaching Mafi Crossroad (چهارراه مافی), facing north-east along the boulevard.
+ * Returns exact playable world bounds derived dynamically from the loaded OSM dataset.
+ */
+export function getUrmiaWorldBounds(data?: UrmiaCityData | null): UrmiaBounds {
+  if (data?.meta.bounds) {
+    return {
+      minX: data.meta.bounds.minX + 18,
+      maxX: data.meta.bounds.maxX - 18,
+      minZ: data.meta.bounds.minZ + 18,
+      maxZ: data.meta.bounds.maxZ - 18,
+    };
+  }
+  if (data?.meta.bbox) {
+    const { minLat, maxLat, minLon, maxLon } = data.meta.bbox;
+    const { originLat, originLon, metersPerDegLat, metersPerDegLon } = data.meta;
+    return {
+      minX: (minLon - originLon) * metersPerDegLon + 18,
+      maxX: (maxLon - originLon) * metersPerDegLon - 18,
+      minZ: -(maxLat - originLat) * metersPerDegLat + 18,
+      maxZ: -(minLat - originLat) * metersPerDegLat - 18,
+    };
+  }
+  return { minX: -6020, maxX: 2410, minZ: -3310, maxZ: 4085 };
+}
+
+/**
+ * Default player vehicle spawn on real OpenStreetMap Shahid Dastgheib Blvd
+ * arriving from the Saheli side toward Chaharrah Mafi (چهارراه مافی), facing NW
+ * so پایتخت ورزش (Paytakht-e Varzesh) stands straight ahead on the left corner.
  */
 export function getUrmiaDefaultSpawn(): { x: number; z: number; yaw: number; label: string } {
   return {
-    x: 224.2,
-    z: 310.0,
-    yaw: 0.34, // Right-hand driving lane on real Resalat Blvd approaching Mafi Crossroad
-    label: 'چهارراه مافی — بلوار رسالت (ارومیه واقعی)',
+    x: 262.0,
+    z: 352.0,
+    yaw: Math.atan2(227.1 - 262.0, 310.4 - 352.0),
+    label: 'چهارراه مافی — بلوار شهید دستغیب (از سمت ساحلی)',
   };
 }
 
-export function getUrmiaFastTravelSpots(_data: UrmiaCityData): {
+export interface UrmiaFastTravelSpot {
   id: string;
   name: string;
   subtitle: string;
@@ -172,21 +238,24 @@ export function getUrmiaFastTravelSpots(_data: UrmiaCityData): {
   z: number;
   yaw: number;
   color: string;
-}[] {
-  return [
+}
+
+export function getUrmiaFastTravelSpots(data: UrmiaCityData): UrmiaFastTravelSpot[] {
+  const b = getUrmiaWorldBounds(data);
+  const candidates: UrmiaFastTravelSpot[] = [
     {
       id: 'mafi_cross',
-      name: 'چهارراه مافی (بلوار رسالت)',
-      subtitle: 'تقاطع واقعی رسالت و شهید دستغیب',
-      x: 224.2,
-      z: 310.0,
-      yaw: 0.34,
+      name: 'چهارراه مافی (بلوار شهید دستغیب)',
+      subtitle: 'ورودی از سمت ساحلی — پایتخت ورزش سمت چپ نبش',
+      x: 262.0,
+      z: 352.0,
+      yaw: Math.atan2(227.1 - 262.0, 310.4 - 352.0),
       color: '#14b8a6',
     },
     {
       id: 'se_gonbad',
       name: 'سه گنبد ارومیه',
-      subtitle: 'بنای تاریخی سلجوقی (موقعیت واقعی OSM)',
+      subtitle: 'بنای تاریخی سلجوقی (OSM)',
       x: -355.0,
       z: 226.0,
       yaw: Math.atan2(-362.65 - -355.0, 196.72 - 226.0),
@@ -211,15 +280,88 @@ export function getUrmiaFastTravelSpots(_data: UrmiaCityData): {
       color: '#38bdf8',
     },
     {
-      id: 'niayesh_park',
-      name: 'پارک نیایش',
-      subtitle: 'فضای سبز واقعی ثبت‌شده در OSM',
-      x: 112.0,
-      z: 180.0,
-      yaw: 0,
-      color: '#4ade80',
+      id: 'enghelab_sq',
+      name: 'میدان انقلاب (ایالت)',
+      subtitle: 'قلب اداری و میدان اصلی شهر',
+      x: -1392.2,
+      z: 103.4,
+      yaw: Math.atan2(-1389.4 - -1392.2, 125.2 - 103.4),
+      color: '#6366f1',
+    },
+    {
+      id: 'khayyam_sq',
+      name: 'فلکه خیام',
+      subtitle: 'تقاطع پرتردد مرکز شهر',
+      x: -873.9,
+      z: 271.1,
+      yaw: Math.atan2(-889.3 - -873.9, 282.7 - 271.1),
+      color: '#ec4899',
+    },
+    {
+      id: 'emam_hossein_sq',
+      name: 'میدان امام حسین',
+      subtitle: 'میدان شمالی مرکز ارومیه',
+      x: -1255.7,
+      z: -439.5,
+      yaw: Math.atan2(-1259.1 - -1255.7, -460.5 - -439.5),
+      color: '#0ea5e9',
+    },
+    {
+      id: 'beheshti_sq',
+      name: 'میدان بهشتی',
+      subtitle: 'بلوار همافر و شمال شهر',
+      x: -1356.2,
+      z: -1772.5,
+      yaw: -0.39,
+      color: '#a855f7',
+    },
+    {
+      id: 'ghoyoun_bridge',
+      name: 'پل قویون (رودخانه شهرچای)',
+      subtitle: 'پل اصلی روی رودخانه شهرچای',
+      x: -4107.8,
+      z: 2557.7,
+      yaw: 0.94,
+      color: '#06b6d4',
+    },
+    {
+      id: 'daneshkadeh',
+      name: 'بلوار دانشکده',
+      subtitle: 'بلوار معروف جنوب غرب ارومیه',
+      x: -3423.9,
+      z: 1207.4,
+      yaw: 3.03,
+      color: '#f97316',
+    },
+    {
+      id: 'ellar_baghi',
+      name: 'پارک ائللر باغی',
+      subtitle: 'دریاچه مصنوعی و بلوار والفجر',
+      x: 1553.4,
+      z: 1035.8,
+      yaw: Math.atan2(1470 - 1553.4, 960 - 1035.8),
+      color: '#22c55e',
+    },
+    {
+      id: 'egg_park',
+      name: 'پارک تخم مرغی (گلستان)',
+      subtitle: 'غرب ارومیه · بلوار کمال قاسمی',
+      x: -5447.8,
+      z: -1275.1,
+      yaw: 2.52,
+      color: '#84cc16',
+    },
+    {
+      id: 'molavi',
+      name: 'خیابان مولوی',
+      subtitle: 'محله جنوب ارومیه',
+      x: -1899.6,
+      z: 2210.5,
+      yaw: -1.54,
+      color: '#eab308',
     },
   ];
+  return candidates.filter((s) => s.x >= b.minX && s.x <= b.maxX && s.z >= b.minZ && s.z <= b.maxZ);
 }
 
 export function pointToSegmentDist2D(
@@ -242,35 +384,254 @@ export function pointToSegmentDist2D(
   return { dist: Math.hypot(px - cx, pz - cz), cx, cz };
 }
 
+interface RoadSegmentEntry {
+  road: UrmiaRoad;
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+}
+
+interface RoadSpatialIndex {
+  cellSize: number;
+  buckets: Map<number, RoadSegmentEntry[]>;
+}
+
+const _roadIndexCache = new WeakMap<UrmiaCityData, RoadSpatialIndex>();
+
+function hashCell(gx: number, gz: number): number {
+  // Fast collision-free key for grid coordinates within [-16384..16384]
+  return ((gx + 16384) << 15) ^ (gz + 16384);
+}
+
+function getRoadSpatialIndex(data: UrmiaCityData): RoadSpatialIndex {
+  const cached = _roadIndexCache.get(data);
+  if (cached) return cached;
+
+  const cellSize = 60;
+  const buckets = new Map<number, RoadSegmentEntry[]>();
+
+  for (let i = 0; i < data.roads.length; i++) {
+    const road = data.roads[i];
+    const pts = road.pts;
+    for (let j = 0; j < pts.length - 1; j++) {
+      const ax = pts[j][0];
+      const az = pts[j][1];
+      const bx = pts[j + 1][0];
+      const bz = pts[j + 1][1];
+      const minGX = Math.floor(Math.min(ax, bx) / cellSize);
+      const maxGX = Math.floor(Math.max(ax, bx) / cellSize);
+      const minGZ = Math.floor(Math.min(az, bz) / cellSize);
+      const maxGZ = Math.floor(Math.max(az, bz) / cellSize);
+      const entry: RoadSegmentEntry = { road, ax, az, bx, bz };
+      for (let gx = minGX; gx <= maxGX; gx++) {
+        for (let gz = minGZ; gz <= maxGZ; gz++) {
+          const key = hashCell(gx, gz);
+          let arr = buckets.get(key);
+          if (!arr) {
+            arr = [];
+            buckets.set(key, arr);
+          }
+          arr.push(entry);
+        }
+      }
+    }
+  }
+
+  const idx: RoadSpatialIndex = { cellSize, buckets };
+  _roadIndexCache.set(data, idx);
+  return idx;
+}
+
+/**
+ * O(1) spatially indexed nearest-road lookup — scales smoothly past 10,000+ roads!
+ */
 export function findNearestUrmiaRoad(
   data: UrmiaCityData,
   x: number,
-  z: number
+  z: number,
+  maxSearchRadius = 180
 ): {
   road: UrmiaRoad;
   distance: number;
   snappedX: number;
   snappedZ: number;
 } | null {
+  const index = getRoadSpatialIndex(data);
+  const { cellSize, buckets } = index;
+  const baseGX = Math.floor(x / cellSize);
+  const baseGZ = Math.floor(z / cellSize);
+  const maxRing = Math.max(1, Math.ceil(maxSearchRadius / cellSize));
+
   let bestDist = Infinity;
   let bestRoad: UrmiaRoad | null = null;
   let bestX = x;
   let bestZ = z;
-  for (let i = 0; i < data.roads.length; i++) {
-    const r = data.roads[i];
-    const pts = r.pts;
-    for (let j = 0; j < pts.length - 1; j++) {
-      const res = pointToSegmentDist2D(x, z, pts[j][0], pts[j][1], pts[j + 1][0], pts[j + 1][1]);
-      if (res.dist < bestDist) {
-        bestDist = res.dist;
-        bestRoad = r;
-        bestX = res.cx;
-        bestZ = res.cz;
+
+  for (let ring = 0; ring <= maxRing; ring++) {
+    for (let dx = -ring; dx <= ring; dx++) {
+      for (let dz = -ring; dz <= ring; dz++) {
+        if (ring > 0 && Math.abs(dx) !== ring && Math.abs(dz) !== ring) continue;
+        const bucket = buckets.get(hashCell(baseGX + dx, baseGZ + dz));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const e = bucket[i];
+          const res = pointToSegmentDist2D(x, z, e.ax, e.az, e.bx, e.bz);
+          if (res.dist < bestDist) {
+            bestDist = res.dist;
+            bestRoad = e.road;
+            bestX = res.cx;
+            bestZ = res.cz;
+          }
+        }
+      }
+    }
+    // Early exit once best hit is guaranteed strictly closer than any outer ring
+    if (bestRoad && bestDist <= (ring - 0.05) * cellSize) break;
+  }
+
+  if (!bestRoad) return null;
+  return { road: bestRoad, distance: bestDist, snappedX: bestX, snappedZ: bestZ };
+}
+
+/**
+ * Single source of truth for road surface vertical offset above DEM (meters).
+ * Shared by 3D mesh generation (`buildRealUrmiaCity.ts`), physics (`worldPhysics.ts`),
+ * and unit tests so tires NEVER sink into asphalt or bridges!
+ */
+export function getUrmiaRoadElevationOffset(road: Pick<UrmiaRoad, 'kind' | 'bridge'>): number {
+  let base = 0.068;
+  switch (road.kind) {
+    case 'motorway':
+    case 'trunk':
+      base = 0.122;
+      break;
+    case 'motorway_link':
+    case 'trunk_link':
+      base = 0.116;
+      break;
+    case 'primary':
+      base = 0.110;
+      break;
+    case 'primary_link':
+      base = 0.104;
+      break;
+    case 'secondary':
+      base = 0.098;
+      break;
+    case 'secondary_link':
+      base = 0.092;
+      break;
+    case 'tertiary':
+    case 'tertiary_link':
+    case 'unclassified':
+      base = 0.088;
+      break;
+    case 'residential':
+    case 'road':
+      base = 0.078;
+      break;
+    default:
+      base = 0.068;
+      break;
+  }
+  return road.bridge ? base + 0.18 : base;
+}
+
+export function getUrmiaRoadHalfWidth(road: Pick<UrmiaRoad, 'kind' | 'width' | 'oneway'>): number {
+  let w = road.width;
+  if (road.oneway) {
+    if (road.kind === 'motorway') w = Math.min(w, 12.5);
+    else if (road.kind === 'trunk') w = Math.min(w, 10.5);
+    else if (road.kind === 'primary') w = Math.min(w, 9.8);
+    else if (road.kind === 'secondary') w = Math.min(w, 8.6);
+    else if (road.kind.endsWith('_link')) w = Math.min(w, 6.2);
+  } else {
+    if (road.kind === 'trunk') w = Math.min(w, 13.5);
+    else if (road.kind === 'primary') w = Math.min(w, 12.5);
+    else if (road.kind === 'secondary') w = Math.min(w, 11.0);
+  }
+  return w * 0.5;
+}
+
+/**
+ * Shared sidewalk width (meters beyond asphalt curb on each side) for Urmia road classes.
+ * Single source of truth for both 3D sidewalk geometry, building setbacks, pedestrian paths,
+ * and vehicle/player surface height physics.
+ */
+export function getUrmiaSidewalkWidth(road: Pick<UrmiaRoad, 'kind' | 'bridge'>): number {
+  if (road.bridge) return 0;
+  switch (road.kind) {
+    case 'motorway':
+    case 'trunk':
+    case 'primary':
+      return 4.8;
+    case 'secondary':
+      return 4.0;
+    case 'motorway_link':
+    case 'trunk_link':
+    case 'primary_link':
+    case 'secondary_link':
+      return 2.2;
+    case 'tertiary':
+    case 'tertiary_link':
+    case 'unclassified':
+      return 2.8;
+    case 'residential':
+    case 'road':
+      return 1.6;
+    default:
+      return 0;
+  }
+}
+
+let _activeCityData: UrmiaCityData | null = null;
+
+export function setActiveUrmiaCityData(data: UrmiaCityData | null): void {
+  _activeCityData = data;
+}
+
+export function getActiveUrmiaCityData(): UrmiaCityData | null {
+  return _activeCityData;
+}
+
+/**
+ * Fast O(1) vertical surface offset above raw DEM terrain at `(x, z)` from overlapping
+ * real OSM roads, sidewalks, and bridges (returns highest overlapping deck offset so cars
+ * ride cleanly ON TOP of bridges & intersections without sinking!).
+ */
+export function getUrmiaRoadSurfaceOffset(
+  x: number,
+  z: number,
+  data: UrmiaCityData | null = _activeCityData
+): number {
+  if (!data) return 0;
+  const index = getRoadSpatialIndex(data);
+  const { cellSize, buckets } = index;
+  const baseGX = Math.floor(x / cellSize);
+  const baseGZ = Math.floor(z / cellSize);
+  let bestOff = 0;
+
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -1; dz <= 1; dz++) {
+      const bucket = buckets.get(hashCell(baseGX + dx, baseGZ + dz));
+      if (!bucket) continue;
+      for (let i = 0; i < bucket.length; i++) {
+        const e = bucket[i];
+        const res = pointToSegmentDist2D(x, z, e.ax, e.az, e.bx, e.bz);
+        const halfW = getUrmiaRoadHalfWidth(e.road);
+        const swAdd = getUrmiaSidewalkWidth(e.road);
+        if (res.dist <= halfW + 0.35) {
+          const off = getUrmiaRoadElevationOffset(e.road);
+          if (off > bestOff) bestOff = off;
+        } else if (swAdd > 0 && res.dist <= halfW + swAdd) {
+          const off = 0.048;
+          if (off > bestOff) bestOff = off;
+        }
       }
     }
   }
-  if (!bestRoad) return null;
-  return { road: bestRoad, distance: bestDist, snappedX: bestX, snappedZ: bestZ };
+  return bestOff;
 }
 
 export function isPointInsidePolygon2D(px: number, pz: number, poly: [number, number][]): boolean {
@@ -288,7 +649,6 @@ export function isPointInsidePolygon2D(px: number, pz: number, poly: [number, nu
 
 /**
  * Generates tight, street-safe AABB colliders for real OSM building polygons.
- * Large irregular footprints are inset slightly so narrow alleys stay drivable.
  */
 export function getUrmiaBuildingColliders(data: UrmiaCityData): SpatialAABB[] {
   const out: SpatialAABB[] = [];
@@ -306,7 +666,6 @@ export function getUrmiaBuildingColliders(data: UrmiaCityData): SpatialAABB[] {
     }
     const w = maxX - minX;
     const d = maxZ - minZ;
-    // Slight inset on diagonal/irregular bounding boxes so adjacent streets remain cleanly drivable
     const bboxArea = Math.max(1, w * d);
     const fillRatio = b.area / bboxArea;
     if (fillRatio >= 0.62) {
@@ -320,7 +679,6 @@ export function getUrmiaBuildingColliders(data: UrmiaCityData): SpatialAABB[] {
         maxY: b.height,
       });
     } else {
-      // Subdivide irregular L/U footprints into 3x3 occupied interior cells for accurate wall physics
       const cols = 3;
       const rows = 3;
       const cw = w / cols;
@@ -346,33 +704,39 @@ export function getUrmiaBuildingColliders(data: UrmiaCityData): SpatialAABB[] {
 }
 
 /**
- * Extracts real-world continuous traffic routes from OpenStreetMap primary, secondary,
- * and tertiary streets, respecting oneway tags when traversing back-and-forth.
+ * Extracts real-world continuous traffic routes distributed across Urmia's major boulevards
+ * (Resalat, Imam, Modares, Daneshkadeh, Valfajr, Enghelab, Homafar, etc.).
  */
 export function buildUrmiaTrafficRoutes(data: UrmiaCityData): [number, number][][] {
   const candidates = data.roads.filter(
     (r) =>
       r.pts.length >= 3 &&
-      (r.kind === 'primary' || r.kind === 'secondary' || r.kind === 'tertiary')
+      (r.kind === 'trunk' || r.kind === 'primary' || r.kind === 'secondary' || r.kind === 'tertiary') &&
+      !r.roundabout
   );
 
-  // Measure polyline lengths and pick the longest real arterial routes
+  // Sort by length, then select spatially diverse corridors across the city
   const scored = candidates
     .map((r) => {
       let len = 0;
       for (let i = 0; i < r.pts.length - 1; i++) {
         len += Math.hypot(r.pts[i + 1][0] - r.pts[i][0], r.pts[i + 1][1] - r.pts[i][1]);
       }
-      return { r, len };
+      const mid = r.pts[Math.floor(r.pts.length / 2)];
+      return { r, len, mx: mid[0], mz: mid[1] };
     })
-    .filter((s) => s.len >= 110)
-    .sort((a, b) => b.len - a.len)
-    .slice(0, 14);
+    .filter((s) => s.len >= 160)
+    .sort((a, b) => b.len - a.len);
+
+  const selected: typeof scored = [];
+  const nearCenter = scored.filter((s) => Math.hypot(s.mx - 100, s.mz - 100) < 1600);
+  const outer = scored.filter((s) => Math.hypot(s.mx - 100, s.mz - 100) >= 1600);
+  selected.push(...nearCenter.slice(0, 32));
+  selected.push(...outer.slice(0, 48));
 
   const routes: [number, number][][] = [];
-  for (const { r } of scored) {
+  for (const { r } of selected) {
     if (r.oneway) {
-      // Closed ping-pong is avoided on oneway: wrap smoothly to start offscreen or loop
       routes.push(r.pts.map(([x, z]) => [x, z] as [number, number]));
     } else {
       const fwd = r.pts.map(([x, z]) => [x, z] as [number, number]);
@@ -384,16 +748,22 @@ export function buildUrmiaTrafficRoutes(data: UrmiaCityData): [number, number][]
 }
 
 /**
- * Extracts real sidewalk-offset walking paths along named Urmia boulevards & parks.
+ * Extracts real sidewalk-offset walking paths along Urmia boulevards & major parks across the full city.
  */
 export function buildUrmiaSidewalkRoutes(data: UrmiaCityData): [number, number][][] {
   const routes: [number, number][][] = [];
   const mainBoulevards = data.roads
-    .filter((r) => (r.kind === 'primary' || r.kind === 'secondary') && r.pts.length >= 4)
-    .slice(0, 8);
+    .filter((r) => (r.kind === 'primary' || r.kind === 'secondary' || r.kind === 'tertiary') && r.pts.length >= 4 && !r.roundabout)
+    .sort((a, b) => {
+      const am = a.pts[Math.floor(a.pts.length / 2)];
+      const bm = b.pts[Math.floor(b.pts.length / 2)];
+      return Math.hypot(am[0] - 200, am[1] - 250) - Math.hypot(bm[0] - 200, bm[1] - 250);
+    })
+    .slice(0, 40);
 
   for (const r of mainBoulevards) {
-    const offset = r.width * 0.5 + 1.1;
+    const sw = getUrmiaSidewalkWidth(r);
+    const offset = getUrmiaRoadHalfWidth(r) + (sw > 0 ? sw * 0.52 : 1.4);
     const pathPts: [number, number][] = [];
     for (let i = 0; i < r.pts.length - 1; i++) {
       const [ax, az] = r.pts[i];
@@ -408,7 +778,7 @@ export function buildUrmiaSidewalkRoutes(data: UrmiaCityData): [number, number][
     }
   }
 
-  for (const p of data.parks.slice(0, 4)) {
+  for (const p of data.parks.slice(0, 14)) {
     if (p.pts.length >= 4) {
       routes.push(p.pts.map(([x, z]) => [x, z] as [number, number]));
     }
@@ -424,13 +794,16 @@ export interface UrmiaValidationReport {
   buildingsInsideRoadCorridor: number;
   heightOsmRatioPct: number;
   estimatedHeightCount: number;
+  waterwayCount: number;
+  crossingCount: number;
+  bridgeCount: number;
   landmarkCount: number;
 }
 
 export function computeUrmiaValidationReport(data: UrmiaCityData): UrmiaValidationReport {
   let overlaps = 0;
   for (const b of data.buildings) {
-    const nearest = findNearestUrmiaRoad(data, b.cx, b.cz);
+    const nearest = findNearestUrmiaRoad(data, b.cx, b.cz, 60);
     if (nearest && nearest.distance < Math.max(1.8, nearest.road.width * 0.5 - 0.8)) {
       overlaps++;
     }
@@ -439,13 +812,16 @@ export function computeUrmiaValidationReport(data: UrmiaCityData): UrmiaValidati
   const ratio =
     data.buildings.length > 0 ? Number(((osmHeightTotal / data.buildings.length) * 100).toFixed(2)) : 0;
   return {
-    valid: data.roads.length >= 100 && data.buildings.length >= 100 && overlaps === 0,
+    valid: data.roads.length >= 5000 && data.buildings.length >= 500 && overlaps === 0,
     roadCount: data.roads.length,
     namedStreetCount: data.meta.stats.uniqueNamedStreets,
     buildingCount: data.buildings.length,
     buildingsInsideRoadCorridor: overlaps,
     heightOsmRatioPct: ratio,
     estimatedHeightCount: data.buildings.length - osmHeightTotal,
+    waterwayCount: data.waterways.length,
+    crossingCount: data.crossings?.length ?? 0,
+    bridgeCount: data.roads.filter((r) => r.bridge).length,
     landmarkCount: data.landmarks.length,
   };
 }

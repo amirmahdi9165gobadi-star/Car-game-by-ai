@@ -183,6 +183,12 @@ export class LivingWorldAIManager {
   private carLoops: [number, number][][] = LOOPS;
   private pedLoops: [number, number][][] = SIDEWALK_LOOPS;
   private flatGround = false;
+  private groundHeightFn: ((x: number, z: number) => number) | null = null;
+
+  private sampleGround(x: number, z: number): number {
+    if (this.groundHeightFn) return this.groundHeightFn(x, z);
+    return this.flatGround ? 0 : getTerrainHeight(x, z);
+  }
 
   constructor(assets: LoadedVehicleAssets, isSoftwareGl: boolean) {
     this.root.name = 'living-world-ai';
@@ -457,11 +463,13 @@ export class LivingWorldAIManager {
   public setRoutes(
     carLoops: [number, number][][],
     pedLoops: [number, number][][],
-    flatGround: boolean
+    flatGround: boolean,
+    groundHeightFn?: (x: number, z: number) => number
   ): void {
     this.carLoops = carLoops.length > 0 ? carLoops : LOOPS;
     this.pedLoops = pedLoops.length > 0 ? pedLoops : SIDEWALK_LOOPS;
     this.flatGround = flatGround;
+    this.groundHeightFn = groundHeightFn ?? null;
 
     this.cars.forEach((c, idx) => {
       const loopIdx = idx % this.carLoops.length;
@@ -474,7 +482,7 @@ export class LivingWorldAIManager {
       c.waypointIndex = nextIdx;
       c.x = sx;
       c.z = sz;
-      c.y = flatGround ? 0 : getTerrainHeight(sx, sz);
+      c.y = this.sampleGround(sx, sz);
       c.yaw = Math.atan2(nx - sx, nz - sz);
       c.currentSpeed = c.cruiseSpeed * 0.7;
       c.stunnedTimer = 0;
@@ -496,7 +504,7 @@ export class LivingWorldAIManager {
       p.knockedTimer = 0;
       p.knockVx = 0;
       p.knockVz = 0;
-      p.root.position.set(sx, flatGround ? 0 : getTerrainHeight(sx, sz), sz);
+      p.root.position.set(sx, this.sampleGround(sx, sz), sz);
     });
   }
 
@@ -593,13 +601,48 @@ export class LivingWorldAIManager {
       car.impactPitch *= Math.exp(-8.0 * dt);
       car.impactRoll *= Math.exp(-8.0 * dt);
 
-      const distSq = (car.x - playerX) * (car.x - playerX) + (car.z - playerZ) * (car.z - playerZ);
-      const isVisible = distSq < 185 * 185;
+      let distSq = (car.x - playerX) * (car.x - playerX) + (car.z - playerZ) * (car.z - playerZ);
+      // In full-city mode, recycle far-away cars onto local streets around the player so every district stays lively!
+      if (this.flatGround && distSq > 440 * 440 && (this.lodTick + i) % 12 === 0 && this.carLoops.length > 0) {
+        let bestLoop = car.loopIndex;
+        let bestWp = 0;
+        let bestD = Infinity;
+        for (let li = 0; li < this.carLoops.length; li++) {
+          const lp = this.carLoops[li];
+          for (let wi = 0; wi < lp.length; wi += Math.max(1, Math.floor(lp.length / 4))) {
+            const d = Math.hypot(lp[wi][0] - playerX, lp[wi][1] - playerZ);
+            if (d >= 48 && d < bestD) {
+              bestD = d;
+              bestLoop = li;
+              bestWp = wi;
+            }
+          }
+        }
+        const chosen = this.carLoops[bestLoop];
+        const nextWp = (bestWp + 1) % chosen.length;
+        const [sx, sz] = chosen[bestWp];
+        const [nx, nz] = chosen[nextWp];
+        // Slight offset per car so recycled vehicles don't stack on identical spot
+        const yaw = Math.atan2(nx - sx, nz - sz);
+        const stagger = ((i % 5) - 2) * 14;
+        car.loopIndex = bestLoop;
+        car.waypointIndex = nextWp;
+        car.x = sx + Math.sin(yaw) * stagger;
+        car.z = sz + Math.cos(yaw) * stagger;
+        car.y = this.sampleGround(car.x, car.z);
+        car.yaw = yaw;
+        car.currentSpeed = car.cruiseSpeed * 0.75;
+        car.stunnedTimer = 0;
+        car.knockVx = 0;
+        car.knockVz = 0;
+        distSq = (car.x - playerX) * (car.x - playerX) + (car.z - playerZ) * (car.z - playerZ);
+      }
+      const isVisible = distSq < 260 * 260;
       car.mesh.visible = isVisible;
       if (isVisible) {
         const isNear = distSq < 65 * 65;
         if (isNear || ((this.lodTick + i) & 1) === 0) {
-          car.y = this.flatGround ? 0 : getTerrainHeight(car.x, car.z);
+          car.y = this.sampleGround(car.x, car.z);
         }
         car.wheelSpin += (car.currentSpeed / 0.34) * dt;
         car.mesh.position.set(car.x, car.y, car.z);
@@ -608,14 +651,39 @@ export class LivingWorldAIManager {
           for (const w of car.wheels) w.rotation.x = car.wheelSpin;
         }
       } else {
-        car.y = 0;
+        car.y = this.sampleGround(car.x, car.z);
       }
     }
 
     // 2. Update Articulated Pedestrians (walk, dodge, avoid trees/buildings, stumble on impact!)
     for (let i = 0; i < this.activePedLimit && i < this.pedestrians.length; i++) {
       const p = this.pedestrians[i];
-      const distPlayer = Math.hypot(playerX - p.x, playerZ - p.z);
+      let distPlayer = Math.hypot(playerX - p.x, playerZ - p.z);
+      if (this.flatGround && distPlayer > 280 && (this.lodTick + i) % 16 === 0 && this.pedLoops.length > 0) {
+        let bestLoop = p.loopIndex;
+        let bestWp = 0;
+        let bestD = Infinity;
+        for (let li = 0; li < this.pedLoops.length; li++) {
+          const lp = this.pedLoops[li];
+          for (let wi = 0; wi < lp.length; wi += Math.max(1, Math.floor(lp.length / 4))) {
+            const d = Math.hypot(lp[wi][0] - playerX, lp[wi][1] - playerZ);
+            if (d >= 18 && d < bestD) {
+              bestD = d;
+              bestLoop = li;
+              bestWp = wi;
+            }
+          }
+        }
+        const chosen = this.pedLoops[bestLoop];
+        p.loopIndex = bestLoop;
+        p.wpIndex = (bestWp + 1) % chosen.length;
+        const jitter = ((i % 5) - 2) * 3.5;
+        p.x = chosen[bestWp][0] + jitter;
+        p.z = chosen[bestWp][1] - jitter * 0.6;
+        p.knockedTimer = 0;
+        p.root.position.set(p.x, 0, p.z);
+        distPlayer = Math.hypot(playerX - p.x, playerZ - p.z);
+      }
 
       if (p.knockedTimer > 0) {
         p.knockedTimer = Math.max(0, p.knockedTimer - dt);
@@ -673,7 +741,7 @@ export class LivingWorldAIManager {
       if (pedVisible) {
         const isNear = distPlayer < 55;
         if (isNear || ((this.lodTick + i) & 1) === 0) {
-          const py = this.flatGround ? 0 : getTerrainHeight(p.x, p.z);
+          const py = this.sampleGround(p.x, p.z);
           p.root.position.set(p.x, py, p.z);
         } else {
           p.root.position.x = p.x;

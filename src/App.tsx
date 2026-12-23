@@ -7,11 +7,13 @@ import {
 } from './components/CourtyardCanvas';
 import { CarDrivingController } from './components/CarDrivingController';
 import { GarageModal } from './components/GarageModal';
+import { GisInspectorPanel } from './components/GisInspectorPanel';
 import { Minimap, type MinimapTelemetry } from './components/Minimap';
 import { MissionsModal } from './components/MissionsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import { WorldMapModal } from './components/WorldMapModal';
+import type { SatelliteImageryMode } from './world/urmiaTerrain';
 import {
   getDefaultCustomization,
   getUpgradeCost,
@@ -167,6 +169,9 @@ export default function App() {
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDayPreset>('day');
   const [weather, setWeather] = useState<WeatherMode>('clear');
   const [worldMapMode, setWorldMapMode] = useState<WorldMapMode>('urmia');
+  const [satelliteMode, setSatelliteMode] = useState<SatelliteImageryMode>('off');
+  const [gisInspectorOpen, setGisInspectorOpen] = useState(false);
+  const [gisOverlayEnabled, setGisOverlayEnabled] = useState(false);
 
   const [hasTouch, setHasTouch] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -466,6 +471,9 @@ export default function App() {
           e.preventDefault();
           handleRestart();
         }
+      } else if (phase === 'playing' && e.code === 'F10') {
+        e.preventDefault();
+        setGisInspectorOpen((v) => !v);
       } else if (phase === 'playing' && mapOpen) {
         if (e.code === 'KeyM' || e.code === 'Escape') {
           e.preventDefault();
@@ -631,7 +639,7 @@ export default function App() {
                 </div>
               </div>
               <p className="text-xs sm:text-sm text-[#c2cbd4] leading-relaxed mb-4">
-                نقشه ۱۴۰۰×۱۴۰۰ متری شامل محله مافی ارومیه و رودخانه شهرچای، شهر مدرن، ساحل، کوهستان، جنگل، بندر، فرودگاه و پیست مسابقه با {VEHICLE_ORDER.length} خودرو و موتور سه‌بعدی، فیزیک یکپارچه پاچیکا و تعلیق ۴چرخ، گاراژ ارتقا و ترافیک زنده
+                بازسازی واقعی شهر ارومیه با داده‌های GIS (مختصات EPSG:32638 · بازه ۸.۴۹×۷.۴۳ کیلومتر، ۱۰٬۹۳۲ معبر و ۱٬۴۴۵ کیلومتر خط وسط واقعی، ۱٬۲۴۳ ساختمان OSM و ارتفاع زمین z14 تا رشته‌کوه زاگرس) همراه با امکان جابه‌جایی به نقشه تایتان ۱۴۰۰×۱۴۰۰ متری، {VEHICLE_ORDER.length} خودرو، فیزیک یکپارچه و ترافیک زنده
               </p>
 
               {/* Quick Showcase Selector from Owned Vehicles */}
@@ -931,12 +939,18 @@ export default function App() {
               discoveredRegions={saveState.discoveredRegions}
               gpsWaypoint={hud.gpsWaypoint}
               worldMapMode={worldMapMode}
+              satelliteMode={satelliteMode}
               onSetWorldMapMode={(mode) => {
                 setWorldMapMode(mode);
                 controllerRef.current?.setWorldMapMode(mode);
               }}
+              onSetSatelliteMode={(mode) => {
+                setSatelliteMode(mode);
+                controllerRef.current?.setUrmiaSatelliteImagery(mode);
+              }}
               onSetGpsWaypoint={(pos) => controllerRef.current?.setGpsWaypoint(pos)}
               onTeleportTo={(x, z, yaw) => controllerRef.current?.teleportTo(x, z, yaw)}
+              onOpenGisInspector={() => setGisInspectorOpen(true)}
               onClose={() => setMapOpen(false)}
             />
           )}
@@ -1041,6 +1055,20 @@ export default function App() {
                 {hud.telemetry.lastCollisionEvent ? ` · HIT: ${hud.telemetry.lastCollisionEvent}` : ''}
               </div>
             </div>
+          )}
+
+          {/* GIS Inspector & Measurement Tool (Strictly OFF by default; toggled via F10 / World Map) */}
+          {gisInspectorOpen && (
+            <GisInspectorPanel
+              telemetryRef={minimapTelemetryRef}
+              overlayEnabled={gisOverlayEnabled}
+              onToggleOverlay={() => {
+                const next = !gisOverlayEnabled;
+                setGisOverlayEnabled(next);
+                controllerRef.current?.setGisOverlayEnabled(next);
+              }}
+              onClose={() => setGisInspectorOpen(false)}
+            />
           )}
 
           {/* Virtual Analog Joystick (Foot Mode on Touch / Mobile) */}

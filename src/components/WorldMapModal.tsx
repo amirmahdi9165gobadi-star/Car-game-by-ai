@@ -1,8 +1,17 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { MISSION_CATALOG } from '../simulation/missions';
 import type { RegionId, WorldMapMode } from '../types/game';
 import { WORLD_BUILDINGS, WORLD_STATIONS } from '../world/buildOpenWorld';
-import { getCachedUrmiaCityData, getUrmiaFastTravelSpots } from '../world/realUrmiaData';
+import {
+  getCachedUrmiaCityData,
+  getUrmiaFastTravelSpots,
+  getUrmiaWorldBounds,
+} from '../world/realUrmiaData';
+import {
+  getUrmiaDemData,
+  SATELLITE_IMAGERY_PROVIDERS,
+  type SatelliteImageryMode,
+} from '../world/urmiaTerrain';
 import { WORLD_REGIONS, WORLD_ROADS } from '../world/terrainMath';
 import type { MinimapTelemetry } from './Minimap';
 
@@ -11,34 +20,111 @@ interface WorldMapModalProps {
   discoveredRegions: RegionId[];
   gpsWaypoint: { x: number; z: number } | null;
   worldMapMode?: WorldMapMode;
+  satelliteMode?: SatelliteImageryMode;
   onSetWorldMapMode?: (mode: WorldMapMode) => void;
+  onSetSatelliteMode?: (mode: SatelliteImageryMode) => void;
+  onOpenGisInspector?: () => void;
   onSetGpsWaypoint: (pos: { x: number; z: number } | null) => void;
   onTeleportTo: (x: number, z: number, yaw?: number) => void;
   onClose: () => void;
 }
 
 const TITAN_SPAN = 1400; // -700 .. +700
-const URMIA_MIN_X = -760;
-const URMIA_MAX_X = 880;
-const URMIA_MIN_Z = -950;
-const URMIA_MAX_Z = 760;
-const URMIA_SPAN_X = URMIA_MAX_X - URMIA_MIN_X;
-const URMIA_SPAN_Z = URMIA_MAX_Z - URMIA_MIN_Z;
 
 export function WorldMapModal({
   telemetryRef,
   discoveredRegions,
   gpsWaypoint,
   worldMapMode = 'urmia',
+  satelliteMode = 'off',
   onSetWorldMapMode,
+  onSetSatelliteMode,
+  onOpenGisInspector,
   onSetGpsWaypoint,
   onTeleportTo,
   onClose,
 }: WorldMapModalProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const urmiaData = worldMapMode === 'urmia' ? getCachedUrmiaCityData() : null;
+  const urmiaDem = worldMapMode === 'urmia' ? getUrmiaDemData() : null;
   const isUrmia = Boolean(urmiaData && worldMapMode === 'urmia');
   const urmiaSpots = urmiaData ? getUrmiaFastTravelSpots(urmiaData) : [];
+  const urmiaBounds = getUrmiaWorldBounds(urmiaData);
+  const urmiaSpanX = urmiaBounds.maxX - urmiaBounds.minX;
+  const urmiaSpanZ = urmiaBounds.maxZ - urmiaBounds.minZ;
+  const urmiaBaseCenterX = (urmiaBounds.minX + urmiaBounds.maxX) * 0.5;
+  const urmiaBaseCenterZ = (urmiaBounds.minZ + urmiaBounds.maxZ) * 0.5;
+
+  // Interactive Zoom & Pan for inspecting every alley in the 8.5km x 7.4km Urmia map
+  const [zoom, setZoom] = useState(1);
+  const [center, setCenter] = useState<{ x: number; z: number }>({
+    x: urmiaBaseCenterX,
+    z: urmiaBaseCenterZ,
+  });
+  const dragRef = useRef<{ active: boolean; startX: number; startY: number; cx: number; cz: number; moved: boolean }>({
+    active: false,
+    startX: 0,
+    startY: 0,
+    cx: urmiaBaseCenterX,
+    cz: urmiaBaseCenterZ,
+    moved: false,
+  });
+
+  useEffect(() => {
+    setZoom(1);
+    setCenter({ x: urmiaBaseCenterX, z: urmiaBaseCenterZ });
+  }, [isUrmia, urmiaBaseCenterX, urmiaBaseCenterZ]);
+
+  const focusPreset = useCallback((x: number, z: number, zLevel: number) => {
+    setCenter({ x, z });
+    setZoom(zLevel);
+  }, []);
+
+  const getViewParams = useCallback(
+    (w: number, h: number) => {
+      if (isUrmia) {
+        const halfWorldW = (urmiaSpanX * 0.5) / zoom;
+        const halfWorldH = (urmiaSpanZ * 0.5) / zoom;
+        const minX = center.x - halfWorldW;
+        const maxX = center.x + halfWorldW;
+        const minZ = center.z - halfWorldH;
+        const maxZ = center.z + halfWorldH;
+        return {
+          minX,
+          maxX,
+          minZ,
+          maxZ,
+          spanX: maxX - minX,
+          spanZ: maxZ - minZ,
+          toPx: (wx: number, wz: number): [number, number] => [
+            ((wx - minX) / (maxX - minX)) * w,
+            ((wz - minZ) / (maxZ - minZ)) * h,
+          ],
+          toWorld: (nx: number, nz: number): [number, number] => [
+            minX + nx * (maxX - minX),
+            minZ + nz * (maxZ - minZ),
+          ],
+        };
+      }
+      return {
+        minX: -700,
+        maxX: 700,
+        minZ: -700,
+        maxZ: 700,
+        spanX: TITAN_SPAN,
+        spanZ: TITAN_SPAN,
+        toPx: (wx: number, wz: number): [number, number] => [
+          ((wx + 700) / TITAN_SPAN) * w,
+          ((wz + 700) / TITAN_SPAN) * h,
+        ],
+        toWorld: (nx: number, nz: number): [number, number] => [
+          nx * TITAN_SPAN - 700,
+          nz * TITAN_SPAN - 700,
+        ],
+      };
+    },
+    [isUrmia, urmiaSpanX, urmiaSpanZ, zoom, center]
+  );
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -48,19 +134,39 @@ export function WorldMapModal({
 
     const w = canvas.width;
     const h = canvas.height;
-    const toPx = (wx: number, wz: number): [number, number] =>
-      isUrmia
-        ? [((wx - URMIA_MIN_X) / URMIA_SPAN_X) * w, ((wz - URMIA_MIN_Z) / URMIA_SPAN_Z) * h]
-        : [((wx + 700) / TITAN_SPAN) * w, ((wz + 700) / TITAN_SPAN) * h];
+    const { minX, maxX, minZ, maxZ, toPx } = getViewParams(w, h);
 
-    ctx.fillStyle = '#121820';
+    ctx.fillStyle = '#0f161f';
     ctx.fillRect(0, 0, w, h);
 
     if (isUrmia && urmiaData) {
-      // Parks
-      ctx.fillStyle = '#1f5232';
+      const margin = 120;
+      const boxHits = (pts: [number, number][]) => {
+        for (let i = 0; i < pts.length; i += Math.max(1, Math.floor(pts.length / 8))) {
+          const [px, pz] = pts[i];
+          if (px >= minX - margin && px <= maxX + margin && pz >= minZ - margin && pz <= maxZ + margin) return true;
+        }
+        return false;
+      };
+
+      // Subtle urban landuse zones
+      for (const lu of urmiaData.landuses || []) {
+        if (lu.pts.length < 3 || !boxHits(lu.pts)) continue;
+        ctx.fillStyle = lu.kind === 'industrial' ? '#1c222a' : '#202630';
+        ctx.beginPath();
+        lu.pts.forEach(([px, pz], idx) => {
+          const [sx, sz] = toPx(px, pz);
+          if (idx === 0) ctx.moveTo(sx, sz);
+          else ctx.lineTo(sx, sz);
+        });
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Real OSM Parks (263!)
+      ctx.fillStyle = '#1e5032';
       for (const p of urmiaData.parks) {
-        if (p.pts.length < 3) continue;
+        if (p.pts.length < 3 || !boxHits(p.pts)) continue;
         ctx.beginPath();
         p.pts.forEach(([px, pz], idx) => {
           const [sx, sz] = toPx(px, pz);
@@ -71,10 +177,10 @@ export function WorldMapModal({
         ctx.fill();
       }
 
-      // Parkings
+      // Surface Parkings
       ctx.fillStyle = '#2d3540';
       for (const pk of urmiaData.parkings) {
-        if (pk.pts.length < 3) continue;
+        if (pk.pts.length < 3 || !boxHits(pk.pts)) continue;
         ctx.beginPath();
         pk.pts.forEach(([px, pz], idx) => {
           const [sx, sz] = toPx(px, pz);
@@ -85,9 +191,40 @@ export function WorldMapModal({
         ctx.fill();
       }
 
-      // Buildings (real OSM footprints)
+      // Real OSM Water Polygons (Ellar Baghi Artificial Lake!)
+      ctx.fillStyle = '#0e7490';
+      for (const wp of urmiaData.waterPolygons || []) {
+        if (wp.pts.length < 3 || !boxHits(wp.pts)) continue;
+        ctx.beginPath();
+        wp.pts.forEach(([px, pz], idx) => {
+          const [sx, sz] = toPx(px, pz);
+          if (idx === 0) ctx.moveTo(sx, sz);
+          else ctx.lineTo(sx, sz);
+        });
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Real OSM Waterways (Shahr Chay River & Canals!)
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (const ww of urmiaData.waterways) {
+        if (ww.pts.length < 2 || !boxHits(ww.pts)) continue;
+        ctx.strokeStyle = ww.kind === 'river' ? '#06b6d4' : '#0284c7';
+        ctx.lineWidth = Math.max(ww.kind === 'river' ? 2.8 : 1.3, ww.width * (zoom * 0.08));
+        ctx.beginPath();
+        ww.pts.forEach(([px, pz], idx) => {
+          const [sx, sz] = toPx(px, pz);
+          if (idx === 0) ctx.moveTo(sx, sz);
+          else ctx.lineTo(sx, sz);
+        });
+        ctx.stroke();
+      }
+
+      // Real OSM Buildings (1,243 footprints!)
       ctx.fillStyle = '#334155';
       for (const b of urmiaData.buildings) {
+        if (b.cx < minX - 45 || b.cx > maxX + 45 || b.cz < minZ - 45 || b.cz > maxZ + 45) continue;
         if (b.pts.length < 3) continue;
         ctx.beginPath();
         b.pts.forEach(([px, pz], idx) => {
@@ -99,14 +236,35 @@ export function WorldMapModal({
         ctx.fill();
       }
 
-      // Roads (arterial vs residential vs alleys)
+      // Real OSM Roads (10,939 roads, alleys, links, bridges!)
+      const lwBoost = Math.min(2.6, Math.max(0.75, zoom * 0.55));
       for (const r of urmiaData.roads) {
-        if (r.pts.length < 2) continue;
-        const isMain = r.kind === 'primary' || r.kind === 'secondary' || r.kind === 'trunk';
-        ctx.strokeStyle = isMain ? '#94a3b8' : r.kind === 'tertiary' ? '#64748b' : '#3d4a5c';
-        ctx.lineWidth = isMain ? 3.2 : r.kind === 'tertiary' ? 2.0 : 1.05;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
+        if (r.pts.length < 2 || !boxHits(r.pts)) continue;
+        const isTrunk = r.kind === 'motorway' || r.kind === 'trunk' || r.kind === 'primary';
+        const isSec = r.kind === 'secondary' || r.kind.endsWith('_link');
+        const isTert = r.kind === 'tertiary' || r.kind === 'unclassified';
+
+        if (!isTrunk && !isSec && !isTert && zoom < 1.35) {
+          ctx.strokeStyle = 'rgba(71, 85, 105, 0.55)';
+          ctx.lineWidth = 0.55;
+        } else {
+          ctx.strokeStyle = r.bridge
+            ? '#cbd5e1'
+            : isTrunk
+              ? '#94a3b8'
+              : isSec
+                ? '#78889e'
+                : isTert
+                  ? '#5b6c82'
+                  : '#3e4c5e';
+          ctx.lineWidth = isTrunk
+            ? 2.2 * lwBoost
+            : isSec
+              ? 1.55 * lwBoost
+              : isTert
+                ? 1.1 * lwBoost
+                : 0.72 * lwBoost;
+        }
         ctx.beginPath();
         r.pts.forEach(([px, pz], idx) => {
           const [sx, sz] = toPx(px, pz);
@@ -116,35 +274,53 @@ export function WorldMapModal({
         ctx.stroke();
       }
 
-      // Traffic signal nodes
+      // Traffic signals (96!)
       ctx.fillStyle = '#ef4444';
       for (const [sx0, sz0] of urmiaData.signals) {
+        if (sx0 < minX || sx0 > maxX || sz0 < minZ || sz0 > maxZ) continue;
         const [sx, sz] = toPx(sx0, sz0);
         ctx.beginPath();
-        ctx.arc(sx, sz, 2.2, 0, Math.PI * 2);
+        ctx.arc(sx, sz, Math.max(1.8, 2.2 * Math.sqrt(zoom)), 0, Math.PI * 2);
         ctx.fill();
       }
 
-      // Landmarks with labels
-      ctx.font = 'bold 11px Tahoma, sans-serif';
+      // Zebra Crossings when zoomed in
+      if (zoom >= 2.2 && urmiaData.crossings) {
+        ctx.fillStyle = '#e2e8f0';
+        for (const [cx0, cz0] of urmiaData.crossings) {
+          if (cx0 < minX || cx0 > maxX || cz0 < minZ || cz0 > maxZ) continue;
+          const [sx, sz] = toPx(cx0, cz0);
+          ctx.fillRect(sx - 2, sz - 2, 4, 4);
+        }
+      }
+
+      // Iconic Landmarks with smart anti-overlap labels
+      ctx.font = 'bold 10.5px Tahoma, sans-serif';
       ctx.textAlign = 'center';
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(12, 18, 26, 0.92)';
+      const placedLabels: [number, number][] = [];
       for (const lm of urmiaData.landmarks) {
         const [lx, lz] = toPx(lm.x, lm.z);
+        if (lx < -15 || lx > w + 15 || lz < -15 || lz > h + 15) continue;
         ctx.fillStyle = '#f59e0b';
         ctx.beginPath();
-        ctx.arc(lx, lz, 5.5, 0, Math.PI * 2);
+        ctx.arc(lx, lz, 4.6, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 1.4;
+        ctx.lineWidth = 1.3;
         ctx.stroke();
-        const labelY = lz < 28 ? lz + 17 : lz - 10;
-        ctx.strokeStyle = 'rgba(12, 18, 26, 0.95)';
-        ctx.lineWidth = 3;
-        ctx.strokeText(lm.name, lx, labelY);
-        ctx.fillStyle = '#f8fafc';
-        ctx.fillText(lm.name, lx, labelY);
+
+        const tooClose = placedLabels.some(([ox, oy]) => Math.abs(ox - lx) < 62 && Math.abs(oy - lz) < 16);
+        if (!tooClose || zoom >= 2.2) {
+          const halfW = Math.min(80, ctx.measureText(lm.name).width * 0.5 + 8);
+          const labelX = Math.max(halfW, Math.min(w - halfW, lx));
+          const labelY = lz < 24 ? lz + 15 : lz - 9;
+          ctx.strokeStyle = 'rgba(10, 15, 22, 0.95)';
+          ctx.lineWidth = 3;
+          ctx.strokeText(lm.name, labelX, labelY);
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillText(lm.name, labelX, labelY);
+          placedLabels.push([lx, lz]);
+        }
       }
     } else {
       const paintRect = (x0: number, z0: number, x1: number, z1: number, col: string) => {
@@ -248,36 +424,74 @@ export function WorldMapModal({
       ctx.lineWidth = 2;
       ctx.stroke();
     }
-  }, [telemetryRef, discoveredRegions, gpsWaypoint, isUrmia, urmiaData]);
+  }, [telemetryRef, discoveredRegions, gpsWaypoint, isUrmia, urmiaData, zoom, center, getViewParams]);
 
-  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isUrmia) return;
+    dragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      cx: center.x,
+      cz: center.z,
+      moved: false,
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isUrmia || !dragRef.current.active || !canvasRef.current) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    if (Math.hypot(dx, dy) > 5) dragRef.current.moved = true;
+    if (!dragRef.current.moved) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    const worldPerPxX = urmiaSpanX / zoom / rect.width;
+    const worldPerPxZ = urmiaSpanZ / zoom / rect.height;
+    setCenter({
+      x: dragRef.current.cx - dx * worldPerPxX,
+      z: dragRef.current.cz - dy * worldPerPxZ,
+    });
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const wasMoved = dragRef.current.moved;
+    dragRef.current.active = false;
+    dragRef.current.moved = false;
+    if (wasMoved || !canvasRef.current) return;
+    const rect = canvasRef.current.getBoundingClientRect();
     const nx = (e.clientX - rect.left) / rect.width;
     const nz = (e.clientY - rect.top) / rect.height;
-    const wx = isUrmia ? Math.round(URMIA_MIN_X + nx * URMIA_SPAN_X) : Math.round(nx * TITAN_SPAN - 700);
-    const wz = isUrmia ? Math.round(URMIA_MIN_Z + nz * URMIA_SPAN_Z) : Math.round(nz * TITAN_SPAN - 700);
-    onSetGpsWaypoint({ x: wx, z: wz });
+    const { toWorld } = getViewParams(canvasRef.current.width, canvasRef.current.height);
+    const [wx, wz] = toWorld(nx, nz);
+    onSetGpsWaypoint({ x: Math.round(wx), z: Math.round(wz) });
   };
+
+  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    if (!isUrmia) return;
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.3 : 0.77;
+    setZoom((z) => Math.max(1, Math.min(10, Number((z * factor).toFixed(2)))));
+  };
+
+  const s = urmiaData?.meta.stats;
 
   return (
     <div
       data-testid="world-map-modal"
-      className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-6 pointer-events-auto"
-      style={{ backgroundColor: 'rgba(10, 14, 19, 0.86)' }}
+      className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-5 pointer-events-auto"
+      style={{ backgroundColor: 'rgba(10, 14, 19, 0.88)' }}
     >
-      <div className="w-full max-w-5xl rounded-2xl border border-white/15 bg-[#161c24] shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+      <div className="w-full max-w-5xl rounded-2xl border border-white/15 bg-[#161c24] shadow-2xl overflow-hidden flex flex-col max-h-[94vh]">
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-white/10">
           <div>
             <h2 className="text-base sm:text-lg font-extrabold text-white">
-              {isUrmia
-                ? `نقشه واقعی شهر ارومیه — OpenStreetMap (${urmiaData?.meta.widthMeters ?? 1589}×${urmiaData?.meta.depthMeters ?? 1609} متر)`
+              {isUrmia && urmiaData
+                ? `نقشه کامل شهر ارومیه — OpenStreetMap (${(urmiaData.meta.widthMeters / 1000).toFixed(2)}×${(urmiaData.meta.depthMeters / 1000).toFixed(2)} کیلومتر)`
                 : 'نقشه دنیای باز تایتان (۱۴۰۰×۱۴۰۰ متر)'}
             </h2>
             <p className="text-[11px] text-[#94a3b8]">
-              {isUrmia && urmiaData
-                ? `${urmiaData.meta.stats.roads} معبر (${urmiaData.meta.stats.uniqueNamedStreets} خیابان نام‌دار) · ${urmiaData.meta.stats.buildings} پلان ساختمان (${urmiaData.meta.stats.buildingsOsmHeight} ارتفاع OSM، ${urmiaData.meta.stats.buildingsOsmLevels} طبقه OSM، ${urmiaData.meta.stats.buildingsEstimatedHeight} تخمینی)`
+              {isUrmia && s
+                ? `${s.roads.toLocaleString()} معبر و کوچه (${s.uniqueNamedStreets.toLocaleString()} نام‌دار، ${s.roundabouts} میدان، ${s.bridges ?? 0} پل) · ${s.waterways} رود/کانال (شهرچای) · ${s.buildings.toLocaleString()} ساختمان`
                 : `برای تنظیم مقصد GPS روی نقشه کلیک کنید · مناطق کشف‌شده: ${discoveredRegions.length} از ${WORLD_REGIONS.length}`}
             </p>
           </div>
@@ -315,6 +529,19 @@ export function WorldMapModal({
                 حذف GPS
               </button>
             )}
+            {isUrmia && onOpenGisInspector && (
+              <button
+                type="button"
+                data-testid="open-gis-inspector-btn"
+                onClick={() => {
+                  onOpenGisInspector();
+                  onClose();
+                }}
+                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-400/30 hover:bg-cyan-500/35 cursor-pointer"
+              >
+                بازرس GIS [F10]
+              </button>
+            )}
             <button
               type="button"
               data-testid="close-world-map-btn"
@@ -328,37 +555,90 @@ export function WorldMapModal({
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 p-4 overflow-y-auto">
           <div className="lg:col-span-2 flex flex-col items-center">
+            {isUrmia && (
+              <div className="w-full max-w-[560px] flex flex-wrap items-center justify-between gap-1.5 mb-2">
+                <div className="flex flex-wrap gap-1">
+                  <button type="button" onClick={() => focusPreset(urmiaBaseCenterX, urmiaBaseCenterZ, 1)} className="px-2 py-1 rounded text-[10px] font-bold bg-[#202935] text-[#cbd5e1] hover:bg-[#2c3849] cursor-pointer">کل ارومیه</button>
+                  <button type="button" onClick={() => focusPreset(-150, -150, 3.8)} className="px-2 py-1 rounded text-[10px] font-bold bg-[#202935] text-[#cbd5e1] hover:bg-[#2c3849] cursor-pointer">مافی و مرکز</button>
+                  <button type="button" onClick={() => focusPreset(-1200, -50, 3.6)} className="px-2 py-1 rounded text-[10px] font-bold bg-[#202935] text-[#cbd5e1] hover:bg-[#2c3849] cursor-pointer">انقلاب و خیام</button>
+                  <button type="button" onClick={() => focusPreset(-3950, 2100, 3.2)} className="px-2 py-1 rounded text-[10px] font-bold bg-[#202935] text-[#67e8f9] hover:bg-[#2c3849] cursor-pointer">شهرچای و قویون</button>
+                  <button type="button" onClick={() => focusPreset(1450, 980, 3.5)} className="px-2 py-1 rounded text-[10px] font-bold bg-[#202935] text-[#86efac] hover:bg-[#2c3849] cursor-pointer">ائللر باغی</button>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button type="button" data-testid="map-zoom-in" onClick={() => setZoom((z) => Math.min(10, Number((z * 1.4).toFixed(2))))} className="w-6 h-6 rounded bg-[#253040] text-white font-bold text-xs cursor-pointer">+</button>
+                  <button type="button" data-testid="map-zoom-out" onClick={() => setZoom((z) => Math.max(1, Number((z / 1.4).toFixed(2))))} className="w-6 h-6 rounded bg-[#253040] text-white font-bold text-xs cursor-pointer">−</button>
+                  <span className="text-[10px] text-[#94a3b8] min-w-[34px] text-center">{zoom.toFixed(1)}×</span>
+                </div>
+              </div>
+            )}
             <canvas
               ref={canvasRef}
-              width={640}
-              height={640}
-              onClick={handleCanvasClick}
-              className="w-full max-w-[540px] aspect-square rounded-xl border border-white/15 cursor-crosshair"
+              width={680}
+              height={680}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerLeave={() => { dragRef.current.active = false; }}
+              onWheel={handleWheel}
+              className="w-full max-w-[560px] aspect-square rounded-xl border border-white/15 cursor-crosshair select-none touch-none"
             />
-            <div className="flex flex-wrap items-center justify-center gap-4 mt-2.5 text-[11px] text-[#cbd5e1]">
-              <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-white inline-block" /> موقعیت شما</span>
+            <div className="flex flex-wrap items-center justify-center gap-3 mt-2.5 text-[10.5px] text-[#cbd5e1]">
+              <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-white inline-block" /> شما</span>
               {isUrmia ? (
                 <>
-                  <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[#f59e0b] inline-block" /> بناهای شاخص واقعی</span>
-                  <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[#1f5232] inline-block" /> پارک‌ها</span>
-                  <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[#ef4444] inline-block" /> چراغ راهنما</span>
-                  <span className="text-[#94a3b8]">© OpenStreetMap contributors (ODbL)</span>
+                  <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-[#f59e0b] inline-block" /> نقاط شاخص</span>
+                  <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-[#06b6d4] inline-block" /> شهرچای و دریاچه</span>
+                  <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-[#1e5032] inline-block" /> پارک‌ها</span>
+                  <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-[#ef4444] inline-block" /> چراغ راهنما</span>
+                  <span className="text-[#94a3b8]">© OpenStreetMap (ODbL)</span>
+                  {urmiaDem && <span className="text-[#93c5fd]">DEM: AWS/Mapzen Terrarium</span>}
+                  {satelliteMode !== 'off' && (
+                    <span className="text-[#6ee7b7]">{SATELLITE_IMAGERY_PROVIDERS[satelliteMode].attribution}</span>
+                  )}
                 </>
               ) : (
                 <>
-                  <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[#38bdf8] inline-block" /> خودروهای پارک‌شده</span>
-                  <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[#f59e0b] inline-block" /> پمپ بنزین</span>
-                  <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[#10b981] inline-block" /> تعمیرگاه</span>
+                  <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-[#38bdf8] inline-block" /> خودروها</span>
+                  <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-[#f59e0b] inline-block" /> پمپ بنزین</span>
+                  <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-[#10b981] inline-block" /> تعمیرگاه</span>
                 </>
               )}
-              <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[#a855f7] inline-block" /> مقصد GPS</span>
+              <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-[#a855f7] inline-block" /> GPS</span>
             </div>
+            {isUrmia && onSetSatelliteMode && (
+              <div className="w-full max-w-[560px] flex flex-wrap items-center justify-between gap-2 mt-2 px-3 py-2 rounded-xl border border-white/10 bg-[#1a222c]">
+                <span className="text-[10.5px] font-bold text-[#cbd5e1]">تصویر ماهواره‌ای روی زمین سه‌بعدی:</span>
+                <div className="flex rounded-lg border border-white/15 overflow-hidden text-[10px] font-bold">
+                  {(
+                    [
+                      ['off', 'خاموش (DEM)'],
+                      ['sentinel2', 'Sentinel-2 (CC-BY)'],
+                      ['esri', 'Esri Satellite'],
+                    ] as [SatelliteImageryMode, string][]
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      data-testid={`sat-mode-${key}`}
+                      onClick={() => onSetSatelliteMode(key)}
+                      className={`px-2 py-1 cursor-pointer ${
+                        satelliteMode === key
+                          ? 'bg-[#0ea5e9] text-[#04131c]'
+                          : 'bg-[#202935] text-[#cbd5e1] hover:bg-[#2c3849]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
-          <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
-            {isUrmia ? (
+          <div className="space-y-2 max-h-[560px] overflow-y-auto pr-1">
+            {isUrmia && s ? (
               <>
-                <div className="text-xs font-bold text-[#cbd5e1] mb-1">نقاط شاخص واقعی ارومیه (سفر سریع)</div>
+                <div className="text-xs font-bold text-[#cbd5e1] mb-1">نقاط شاخص واقعی ارومیه ({urmiaSpots.length} سفر سریع)</div>
                 {urmiaSpots.map((spot) => (
                   <div key={spot.id} className="rounded-xl p-2.5 border border-white/15 bg-[#1e252f]">
                     <div className="flex items-center justify-between gap-2">
@@ -382,9 +662,18 @@ export function WorldMapModal({
                   </div>
                 ))}
                 <div className="rounded-xl p-2.5 border border-amber-500/25 bg-amber-950/20 text-[10px] text-amber-200 leading-relaxed mt-3">
-                  محدودیت داده واقعی در این نسخه: بخش مرکزی ارومیه (۱۵۸۹×۱۶۰۹ متر) از OpenStreetMap استخراج شده است.
-                  از ۲۶۸ پلان ساختمان، ۲۶۶ مورد در OSM بدون تگ ارتفاع/طبقه بوده‌اند و ارتفاع تخمینی بر اساس مساحت و کاربری دارند.
-                  مسیردریاچه یا رودخانه شهرچای در این بازه مرکزی قرار ندارد.
+                  شفافیت داده جغرافیایی ({urmiaData?.meta.crs ?? 'EPSG:32638'} · UTM 38N): بازه واقعی شهری ({urmiaData?.meta.widthMeters.toLocaleString()}×{urmiaData?.meta.depthMeters.toLocaleString()} متر) شامل {s.roads.toLocaleString()} معبر ({s.totalRoadLengthKm ? `${s.totalRoadLengthKm.toLocaleString()} km` : '—'} خط وسط واقعی)، {s.narrowAlleys} کوچه باریک، {s.linkRoads ?? 0} رمپ، {s.roundabouts} میدان، {s.bridges ?? 0} پل، {s.parks} پارک و {s.waterways} رود/کانال (شهرچای) همگی داده واقعی OSM هستند.
+                  {s.roadsWidthOsm !== undefined && (
+                    <>
+                      {' '}منبع عرض معابر: {s.roadsWidthOsm} عدد تگ واقعی عرض OSM، {s.roadsWidthLanes} عدد محاسبه از تعداد لاین OSM، و {s.roadsWidthEstimated?.toLocaleString()} عدد تخمین بر اساس کلاس راه.
+                    </>
+                  )}
+                  {urmiaDem && (
+                    <>
+                      {' '}ارتفاع واقعی زمین (DEM — {urmiaDem.meta.source}): گام داخل شهر ~{urmiaDem.inner.stepXMeters}m ({Math.round(urmiaDem.inner.minElevM)}m تا {Math.round(urmiaDem.inner.maxElevM)}m ASL، مبدا {Math.round(urmiaDem.meta.originElevM)}m، اختلاف ارتفاع {Math.round(urmiaDem.inner.maxElevM - urmiaDem.inner.minElevM)}m) و رشته‌کوه زاگرس اطراف {Math.round(urmiaDem.outer.minElevM)}m تا {Math.round(urmiaDem.outer.maxElevM)}m ASL. (مرجع جایگزین Copernicus DEM GLO-30 نیز در تنظیمات خط لوله موجود است.)
+                    </>
+                  )}
+                  {' '}از {s.buildings.toLocaleString()} پلان ساختمان واقعی OSM: {s.buildingsOsmHeight} عدد ارتفاع OSM، {s.buildingsOsmLevels} عدد طبقه OSM و {s.buildingsEstimatedHeight.toLocaleString()} عدد ارتفاع تخمینی دارند؛ همچنین پلاک‌های ثبت‌نشده کنار خیابان‌های واقعی به‌صورت رویه‌ای (procedural) با بلوک‌های ایرانی، سایه‌بان مغازه، درخت و خودروهای پارک‌شده تکمیل شده‌اند.
                 </div>
               </>
             ) : (

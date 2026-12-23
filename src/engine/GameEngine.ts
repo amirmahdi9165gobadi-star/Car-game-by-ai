@@ -31,6 +31,7 @@ import {
   isNearGate,
   recoverFlippedVehicle,
   repairVehicle,
+  setUrmiaWorldBounds,
   stepCarPhysics,
   stepPlayerMovement,
   toggleCarEntry,
@@ -65,9 +66,20 @@ import {
   buildUrmiaTrafficRoutes,
   findNearestUrmiaRoad,
   getUrmiaDefaultSpawn,
+  getUrmiaRoadSurfaceOffset,
+  getUrmiaWorldBounds,
   loadUrmiaCityData,
+  setActiveUrmiaCityData,
   type UrmiaCityData,
 } from '../world/realUrmiaData';
+import {
+  getUrmiaDemData,
+  getUrmiaElevationASL,
+  getUrmiaTerrainHeight,
+  loadUrmiaDemData,
+  setUrmiaDemData,
+  type SatelliteImageryMode,
+} from '../world/urmiaTerrain';
 import { getRegionAt, getTerrainHeight } from '../world/terrainMath';
 import { InputManager } from './inputManager';
 import { ACHIEVEMENTS, type AchievementId } from './saveSystem';
@@ -135,6 +147,8 @@ export interface SceneController {
   setAnalogSteer: (x: number) => void;
   setAnalogThrottle: (z: number) => void;
   setWorldMapMode: (mode: WorldMapMode) => void;
+  setUrmiaSatelliteImagery: (mode: SatelliteImageryMode) => void;
+  setGisOverlayEnabled: (enabled: boolean) => void;
 }
 
 export interface GameEngineCallbacks {
@@ -432,17 +446,19 @@ export class GameEngine {
       this.composer.addPass(new OutputPass());
     }
 
-    // Fast two-phase GLB vehicle loading + Real Urmia OpenStreetMap GIS loading in parallel
-    cb.onLoadingProgress(6, 'در حال بارگذاری نقشه واقعی ارومیه (OSM)...', false, null);
+    // Fast two-phase GLB vehicle loading + Real Urmia OpenStreetMap GIS & DEM elevation in parallel
+    cb.onLoadingProgress(6, 'در حال بارگذاری نقشه و توپوگرافی واقعی ارومیه (OSM + DEM)...', false, null);
     const urmiaLoadPromise = loadUrmiaCityData().catch(() => null);
+    const urmiaDemPromise = loadUrmiaDemData().catch(() => null);
 
     Promise.all([
       preloadEssentialVehicleAssets(initialVehicle, this.anisotropy, (pct, label) => {
         if (!this.disposed) cb.onLoadingProgress(pct, label, false, null);
       }),
       urmiaLoadPromise,
+      urmiaDemPromise,
     ])
-      .then(([assets, urmiaData]) => {
+      .then(([assets, urmiaData, urmiaDem]) => {
         if (this.disposed) return;
         this.loadedAssets = assets;
         this.rebuildAllVehicleRigs();
@@ -457,12 +473,19 @@ export class GameEngine {
         this.livingAI.setQuality(this.quality);
         this.scene.add(this.livingAI.root);
 
+        if (urmiaDem) {
+          setUrmiaDemData(urmiaDem);
+        }
+
         if (urmiaData) {
           this.urmiaData = urmiaData;
+          setActiveUrmiaCityData(urmiaData);
+          setUrmiaWorldBounds(getUrmiaWorldBounds(urmiaData));
           this.realUrmia = buildRealUrmiaCity(urmiaData, this.anisotropy, this.isSoftwareGl);
           this.realUrmia.setVegetationDensity(this.graphicsSettings.vegetationDensity);
           this.scene.add(this.realUrmia.root);
           this.applyWorldMapMode('urmia', true);
+          this.applyGraphicsSettings(this.graphicsSettings);
         } else {
           this.applyWorldMapMode('titan', true);
         }
@@ -532,7 +555,25 @@ export class GameEngine {
       setAnalogSteer: (x) => this.inputMgr.setAnalogSteer(x),
       setAnalogThrottle: (z) => this.inputMgr.setAnalogThrottle(z),
       setWorldMapMode: (m) => this.applyWorldMapMode(m, false),
+      setUrmiaSatelliteImagery: (m) => this.setUrmiaSatelliteImagery(m),
+      setGisOverlayEnabled: (enabled) => this.setGisOverlayEnabled(enabled),
     };
+  }
+
+  public setGisOverlayEnabled(enabled: boolean): void {
+    this.realUrmia?.setGisOverlayEnabled(enabled);
+  }
+
+  public setUrmiaSatelliteImagery(mode: SatelliteImageryMode): void {
+    if (!this.realUrmia) return;
+    void this.realUrmia.setSatelliteImagery(mode);
+    if (mode === 'sentinel2') {
+      this.showToast('تصویر ماهواره‌ای Sentinel-2 (CC BY 4.0) در حال بارگذاری...');
+    } else if (mode === 'esri') {
+      this.showToast('تصویر ماهواره‌ای Esri World Imagery در حال بارگذاری...');
+    } else {
+      this.showToast('حالت زمین توپوگرافی DEM فعال شد');
+    }
   }
 
   private getActiveColliderGrid() {
@@ -542,17 +583,20 @@ export class GameEngine {
   }
 
   private getActiveWorldGroundY(x: number, z: number): number {
-    return this.worldMapMode === 'urmia' && this.realUrmia ? 0 : getTerrainHeight(x, z);
+    return this.worldMapMode === 'urmia' && this.realUrmia
+      ? getUrmiaTerrainHeight(x, z) + getUrmiaRoadSurfaceOffset(x, z, this.urmiaData)
+      : getTerrainHeight(x, z);
   }
 
   private getActiveRegionLabel(x: number, z: number): { id: RegionId; name: string } {
     if (this.worldMapMode === 'urmia' && this.urmiaData) {
       const near = findNearestUrmiaRoad(this.urmiaData, x, z);
       const streetName = near?.road.name?.trim();
+      const elevTag = getUrmiaDemData() ? ` · ${Math.round(getUrmiaElevationASL(x, z))}m` : '';
       if (streetName) {
-        return { id: 'mafi_urmia', name: `ارومیه · ${streetName}` };
+        return { id: 'mafi_urmia', name: `ارومیه · ${streetName}${elevTag}` };
       }
-      return { id: 'mafi_urmia', name: 'ارومیه واقعی (OSM)' };
+      return { id: 'mafi_urmia', name: `ارومیه واقعی (OSM)${elevTag}` };
     }
     return getRegionAt(x, z);
   }
@@ -572,8 +616,12 @@ export class GameEngine {
 
     if (useUrmia && this.urmiaData && this.realUrmia) {
       const sp = getUrmiaDefaultSpawn();
+      const spawnY = getUrmiaTerrainHeight(sp.x, sp.z) + getUrmiaRoadSurfaceOffset(sp.x, sp.z, this.urmiaData);
+      const pX = sp.x - 2.2;
+      const pZ = sp.z;
+      const pY = getUrmiaTerrainHeight(pX, pZ) + getUrmiaRoadSurfaceOffset(pX, pZ, this.urmiaData);
       this.world.car.x = sp.x;
-      this.world.car.y = 0;
+      this.world.car.y = spawnY;
       this.world.car.z = sp.z;
       this.world.car.yaw = sp.yaw;
       this.world.car.vx = 0;
@@ -581,17 +629,17 @@ export class GameEngine {
       this.world.car.vy = 0;
       this.world.car.speed = 0;
       this.world.mode = 'car';
-      this.world.player.x = sp.x - 2.2;
-      this.world.player.y = 0;
-      this.world.player.z = sp.z;
+      this.world.player.x = pX;
+      this.world.player.y = pY;
+      this.world.player.z = pZ;
       this.world.player.yaw = sp.yaw;
       this.world.car.doorTargetOpen = false;
       this.world.gateTargetOpen = true;
       this.world.gateOpen = 1;
 
       const idx = this.world.activeVehicleIndex;
-      if (this.prevCarPoses[idx]) this.prevCarPoses[idx] = { x: sp.x, y: 0, z: sp.z, yaw: sp.yaw };
-      this.prevPlayerPose = { x: this.world.player.x, y: 0, z: this.world.player.z, yaw: sp.yaw };
+      if (this.prevCarPoses[idx]) this.prevCarPoses[idx] = { x: sp.x, y: spawnY, z: sp.z, yaw: sp.yaw };
+      this.prevPlayerPose = { x: pX, y: pY, z: pZ, yaw: sp.yaw };
 
       // Keep extra showcase vehicles cleanly out of central Urmia lanes
       this.world.vehicles.forEach((v, i) => {
@@ -602,10 +650,12 @@ export class GameEngine {
         }
       });
 
+      const urmiaRef = this.urmiaData;
       this.livingAI?.setRoutes(
-        buildUrmiaTrafficRoutes(this.urmiaData),
-        buildUrmiaSidewalkRoutes(this.urmiaData),
-        true
+        buildUrmiaTrafficRoutes(urmiaRef),
+        buildUrmiaSidewalkRoutes(urmiaRef),
+        true,
+        (x, z) => getUrmiaTerrainHeight(x, z) + getUrmiaRoadSurfaceOffset(x, z, urmiaRef)
       );
       this.snapCameraBehindCar();
       this.lastHudKey = '';
@@ -717,15 +767,17 @@ export class GameEngine {
       this.usePostProcessing = Boolean(gs.postProcessing && this.composer);
     }
 
-    // Dynamic view distance & fog scaling
-    const farDist = Math.max(360, Math.min(1400, gs.viewDistance + 240));
+    // Dynamic view distance & fog scaling (supports full 25km real Zagros mountain horizon in Urmia)
+    const farDist = this.worldMapMode === 'urmia'
+      ? Math.max(gs.viewDistance + 600, 16500)
+      : Math.max(420, Math.min(7200, Math.max(gs.viewDistance + 360, 1400)));
     if (Math.abs(this.camera.far - farDist) > 10) {
       this.camera.far = farDist;
       this.camera.updateProjectionMatrix();
     }
     if (this.scene.fog instanceof THREE.Fog) {
-      this.scene.fog.near = Math.max(55, gs.viewDistance * 0.16);
-      this.scene.fog.far = Math.max(260, gs.viewDistance * 0.96);
+      this.scene.fog.near = this.worldMapMode === 'urmia' ? Math.max(320, gs.viewDistance * 0.48) : Math.max(55, gs.viewDistance * 0.16);
+      this.scene.fog.far = this.worldMapMode === 'urmia' ? Math.max(2400, gs.viewDistance * 3.8) : Math.max(260, gs.viewDistance * 0.96);
     }
 
     // Reflection & AO lighting response
@@ -964,6 +1016,17 @@ export class GameEngine {
       this.prevCarPoses[idx] = { x, y, z, yaw };
     }
     this.prevPlayerPose = { x, y, z, yaw: this.world.player.yaw };
+    if (this.minimapTelemetryRef.current) {
+      this.minimapTelemetryRef.current = {
+        ...this.minimapTelemetryRef.current,
+        carX: x,
+        carZ: z,
+        carYaw: yaw,
+        playerX: x,
+        playerZ: z,
+        inCar: true,
+      };
+    }
     this.snapCameraBehindCar();
     this.showToast(`انتقال سریع به ${this.getActiveRegionLabel(x, z).name}`);
   }
@@ -1511,8 +1574,21 @@ export class GameEngine {
       activeCarRenderX,
       activeCarRenderY,
       activeCarRenderZ,
-      this.world.car.waterDepth
+      this.world.car.waterDepth,
+      this.worldMapMode === 'urmia'
     );
+
+    // Sync time-of-day window glow, shopfront lights, streetlamps & wet asphalt to real Urmia materials
+    if (this.realUrmia && this.worldMapMode === 'urmia') {
+      const refWin = this.openWorld.windowMaterials[0]?.emissiveIntensity ?? 0;
+      for (const wm of this.realUrmia.windowMaterials) {
+        wm.emissiveIntensity = refWin;
+      }
+      this.realUrmia.lampBulbMaterial.emissiveIntensity = this.openWorld.lampBulbMaterial.emissiveIntensity;
+      this.realUrmia.roadMaterial.roughness = this.openWorld.roadMaterial.roughness;
+      this.realUrmia.roadMaterial.metalness = this.openWorld.roadMaterial.metalness;
+      this.realUrmia.roadMaterial.envMapIntensity = this.openWorld.roadMaterial.envMapIntensity;
+    }
 
     // Update Minimap Telemetry
     const activeWp = getActiveWaypoint(this.mission);
