@@ -46,7 +46,7 @@ export function Minimap({ telemetryRef, onOpenFullMap }: MinimapProps) {
       const size = canvas.width;
       const half = size / 2;
       const isUrmia = t.worldMapMode === 'urmia';
-      const scale = isUrmia ? 0.34 : 0.42;
+      const scale = isUrmia ? 0.28 : 0.34;
 
       const focusX = t.inCar ? t.carX : t.playerX;
       const focusZ = t.inCar ? t.carZ : t.playerZ;
@@ -156,10 +156,10 @@ export function Minimap({ telemetryRef, onOpenFullMap }: MinimapProps) {
         // Urmia Landmarks
         for (const lm of urmia.landmarks) {
           const [lx, lz] = toPx(lm.x, lm.z);
-          if (lx < -8 || lx > size + 8 || lz < -8 || lz > size + 8) continue;
+          if (lx < -10 || lx > size + 10 || lz < -10 || lz > size + 10) continue;
           ctx.fillStyle = '#f59e0b';
           ctx.beginPath();
-          ctx.arc(lx, lz, 3.2, 0, Math.PI * 2);
+          ctx.arc(lx, lz, 4.2, 0, Math.PI * 2);
           ctx.fill();
         }
       } else {
@@ -244,7 +244,7 @@ export function Minimap({ telemetryRef, onOpenFullMap }: MinimapProps) {
         const [tx, tz] = toPx(tc.x, tc.z);
         if (tx < -4 || tx > size + 4 || tz < -4 || tz > size + 4) continue;
         ctx.beginPath();
-        ctx.arc(tx, tz, 2.0, 0, Math.PI * 2);
+        ctx.arc(tx, tz, 2.6, 0, Math.PI * 2);
         ctx.fill();
       }
 
@@ -254,15 +254,15 @@ export function Minimap({ telemetryRef, onOpenFullMap }: MinimapProps) {
         const dx = mx - half;
         const dz = mz - half;
         const dist = Math.hypot(dx, dz);
-        const maxR = half - 8;
+        const maxR = half - 10;
         const drawX = dist > maxR ? half + (dx / dist) * maxR : mx;
         const drawZ = dist > maxR ? half + (dz / dist) * maxR : mz;
         ctx.fillStyle = fill;
         ctx.beginPath();
-        ctx.arc(drawX, drawZ, 4.2, 0, Math.PI * 2);
+        ctx.arc(drawX, drawZ, 5.2, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 1.3;
+        ctx.lineWidth = 1.6;
         ctx.stroke();
       };
 
@@ -276,10 +276,10 @@ export function Minimap({ telemetryRef, onOpenFullMap }: MinimapProps) {
       ctx.rotate(screenAngle);
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
-      ctx.moveTo(6.5, 0);
-      ctx.lineTo(-4.5, -4);
-      ctx.lineTo(-2.5, 0);
-      ctx.lineTo(-4.5, 4);
+      ctx.moveTo(9, 0);
+      ctx.lineTo(-6, -5.5);
+      ctx.lineTo(-3.2, 0);
+      ctx.lineTo(-6, 5.5);
       ctx.closePath();
       ctx.fill();
       ctx.restore();
@@ -299,11 +299,11 @@ export function Minimap({ telemetryRef, onOpenFullMap }: MinimapProps) {
     >
       <canvas
         ref={canvasRef}
-        width={126}
-        height={126}
-        className="w-[98px] h-[98px] sm:w-[126px] sm:h-[126px] block"
+        width={224}
+        height={224}
+        className="w-[140px] h-[140px] sm:w-[224px] sm:h-[224px] block"
       />
-      <div className="absolute bottom-1 right-1.5 text-[9px] font-bold text-[#cbd5e1] pointer-events-none bg-black/65 px-1 rounded">
+      <div className="absolute bottom-1.5 right-2 text-[10.5px] font-bold text-[#e2e8f0] pointer-events-none bg-black/70 px-1.5 py-0.5 rounded">
         نقشه [M]
       </div>
     </button>

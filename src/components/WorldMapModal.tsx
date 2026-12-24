@@ -481,7 +481,7 @@ export function WorldMapModal({
       className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-5 pointer-events-auto"
       style={{ backgroundColor: 'rgba(10, 14, 19, 0.88)' }}
     >
-      <div className="w-full max-w-5xl rounded-2xl border border-white/15 bg-[#161c24] shadow-2xl overflow-hidden flex flex-col max-h-[94vh]">
+      <div className="w-full max-w-7xl rounded-2xl border border-white/15 bg-[#161c24] shadow-2xl overflow-hidden flex flex-col max-h-[95vh]">
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-white/10">
           <div>
             <h2 className="text-base sm:text-lg font-extrabold text-white">
@@ -553,10 +553,10 @@ export function WorldMapModal({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 p-4 overflow-y-auto">
-          <div className="lg:col-span-2 flex flex-col items-center">
+        <div className="grid grid-cols-1 lg:grid-cols-4 gap-4 p-4 overflow-y-auto">
+          <div className="lg:col-span-3 flex flex-col items-center">
             {isUrmia && (
-              <div className="w-full max-w-[560px] flex flex-wrap items-center justify-between gap-1.5 mb-2">
+              <div className="w-full max-w-[680px] flex flex-wrap items-center justify-between gap-1.5 mb-2">
                 <div className="flex flex-wrap gap-1">
                   <button type="button" onClick={() => focusPreset(urmiaBaseCenterX, urmiaBaseCenterZ, 1)} className="px-2 py-1 rounded text-[10px] font-bold bg-[#202935] text-[#cbd5e1] hover:bg-[#2c3849] cursor-pointer">کل ارومیه</button>
                   <button type="button" onClick={() => focusPreset(-150, -150, 3.8)} className="px-2 py-1 rounded text-[10px] font-bold bg-[#202935] text-[#cbd5e1] hover:bg-[#2c3849] cursor-pointer">مافی و مرکز</button>
@@ -573,14 +573,14 @@ export function WorldMapModal({
             )}
             <canvas
               ref={canvasRef}
-              width={680}
-              height={680}
+              width={900}
+              height={900}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerLeave={() => { dragRef.current.active = false; }}
               onWheel={handleWheel}
-              className="w-full max-w-[560px] aspect-square rounded-xl border border-white/15 cursor-crosshair select-none touch-none"
+              className="w-full max-w-[680px] aspect-square rounded-xl border border-white/15 cursor-crosshair select-none touch-none"
             />
             <div className="flex flex-wrap items-center justify-center gap-3 mt-2.5 text-[10.5px] text-[#cbd5e1]">
               <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-white inline-block" /> شما</span>
@@ -606,7 +606,7 @@ export function WorldMapModal({
               <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-[#a855f7] inline-block" /> GPS</span>
             </div>
             {isUrmia && onSetSatelliteMode && (
-              <div className="w-full max-w-[560px] flex flex-wrap items-center justify-between gap-2 mt-2 px-3 py-2 rounded-xl border border-white/10 bg-[#1a222c]">
+              <div className="w-full max-w-[680px] flex flex-wrap items-center justify-between gap-2 mt-2 px-3 py-2 rounded-xl border border-white/10 bg-[#1a222c]">
                 <span className="text-[10.5px] font-bold text-[#cbd5e1]">تصویر ماهواره‌ای روی زمین سه‌بعدی:</span>
                 <div className="flex rounded-lg border border-white/15 overflow-hidden text-[10px] font-bold">
                   {(
