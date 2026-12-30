@@ -14,6 +14,7 @@ import {
   createTintedGlassMaterial,
   createTireMaterial,
 } from './automotiveDetail';
+import { applyCarClearCoat } from './carPaintClearCoat';
 import type { VehicleRig } from './vehicleLoader';
 
 /**
@@ -456,9 +457,7 @@ export function buildPickup4x4Rig(
     },
     applyCustomization: (cust) => {
       paintMat.color.set(cust.paintColor);
-      paintMat.metalness = cust.metalness;
-      paintMat.roughness = cust.roughness;
-      paintMat.clearcoat = cust.clearcoat;
+      applyCarClearCoat(paintMat, cust, isSoftwareGl, 100);
       rimMat.color.set(cust.rimColor);
     },
     dispose: () => {
@@ -819,9 +818,7 @@ export function buildSuperbikeRig(
     },
     applyCustomization: (cust) => {
       paintMat.color.set(cust.paintColor);
-      paintMat.metalness = cust.metalness;
-      paintMat.roughness = cust.roughness;
-      paintMat.clearcoat = cust.clearcoat;
+      applyCarClearCoat(paintMat, cust, isSoftwareGl, 100);
       rimMat.color.set(cust.rimColor);
     },
     dispose: () => {

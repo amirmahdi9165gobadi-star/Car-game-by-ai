@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { VehicleCustomization } from '../types/game';
+import { applyCarClearCoat } from './carPaintClearCoat';
 
 export type RimStyle =
   | 'sport_10spoke'
@@ -261,15 +262,11 @@ export function createCarPaintMaterial(
   cust: VehicleCustomization,
   isSoftwareGl = false
 ): THREE.MeshPhysicalMaterial {
-  return new THREE.MeshPhysicalMaterial({
+  const mat = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color(cust.paintColor),
-    metalness: THREE.MathUtils.clamp(cust.metalness, 0.14, 0.56),
-    roughness: THREE.MathUtils.clamp(cust.roughness, 0.22, 0.72),
-    clearcoat: (isSoftwareGl ? 0.52 : 0.65) * cust.clearcoat,
-    clearcoatRoughness: 0.11,
-    envMapIntensity: 0.60,
-    reflectivity: 0.58,
   });
+  applyCarClearCoat(mat, cust, isSoftwareGl, 100);
+  return mat;
 }
 
 export function createTintedGlassMaterial(): THREE.MeshPhysicalMaterial {

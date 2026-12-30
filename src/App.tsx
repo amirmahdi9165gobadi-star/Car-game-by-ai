@@ -166,7 +166,7 @@ export default function App() {
   const [mapOpen, setMapOpen] = useState(false);
   const [missionsOpen, setMissionsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [timeOfDay, setTimeOfDay] = useState<TimeOfDayPreset>('day');
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDayPreset>('sunset');
   const [weather, setWeather] = useState<WeatherMode>('clear');
   const [worldMapMode, setWorldMapMode] = useState<WorldMapMode>('urmia');
   const [satelliteMode, setSatelliteMode] = useState<SatelliteImageryMode>('off');

@@ -7,8 +7,21 @@ import { CourtyardAudio } from '../audio/carAudio';
 import type { MinimapTelemetry } from '../components/Minimap';
 import { PhysicsDebugVisualizer } from '../physics/physicsDebug';
 import { RapierPropWorld, WORLD_DYNAMIC_PROPS } from '../physics/rapierWorld';
+import { computePuddleWeatherParams } from '../scene/asphaltSystem';
 import { buildCourtyard } from '../scene/buildCourtyard';
-import { createEnvironmentEffects, createOutdoorEnvironmentTexture } from '../scene/environmentEffects';
+import {
+  computeLightingPreset,
+  createEnvironmentEffects,
+  createOutdoorEnvironmentTexture,
+} from '../scene/environmentEffects';
+import {
+  createCameraMotionBlurController,
+  type CameraMotionBlurController,
+} from '../scene/cameraMotionBlur';
+import {
+  createPlanarRoadReflectionController,
+  type PlanarRoadReflectionController,
+} from '../scene/planarRoadReflection';
 import {
   createVehicleRig,
   ensureVehicleAssetLoaded,
@@ -223,6 +236,8 @@ export class GameEngine {
   public worldMapMode: WorldMapMode = 'urmia';
   private allCameraBlockers: THREE.Object3D[];
   private readonly envEffects;
+  private readonly planarReflection: PlanarRoadReflectionController;
+  private readonly motionBlur: CameraMotionBlurController;
   private readonly audio = new CourtyardAudio();
   private readonly rapierWorld: RapierPropWorld;
   private readonly physicsDebugVis: PhysicsDebugVisualizer;
@@ -241,7 +256,8 @@ export class GameEngine {
   public garageOpen = false;
   public mapOpen = false;
   public garageCameraPreset: GarageCameraPreset = 'orbit';
-  public timeOfDay: TimeOfDayPreset = 'day';
+  public timeOfDay: TimeOfDayPreset = 'sunset';
+  private readonly _sunOffsetVec = new THREE.Vector3();
   public weather: WeatherMode = 'clear';
   public quality: GraphicsQuality = 'high';
   public graphicsSettings: GraphicsSettings = { ...GRAPHICS_PRESET_CONFIGS.high };
@@ -311,7 +327,8 @@ export class GameEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.90;
+    const initialLighting = computeLightingPreset(this.timeOfDay, this.weather);
+    this.renderer.toneMappingExposure = initialLighting.exposure;
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
     this.renderer.setSize(w, h);
@@ -322,35 +339,44 @@ export class GameEngine {
     this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
-    this.scene.background = new THREE.Color(0x95b8db);
-    this.scene.fog = new THREE.Fog(0x9abbd9, 85, 540);
+    this.scene.background = new THREE.Color(initialLighting.skyHex);
+    this.scene.fog = new THREE.Fog(initialLighting.fogHex, 85, 540);
 
-    this.scene.environment = createOutdoorEnvironmentTexture(this.renderer);
-    this.scene.environmentIntensity = 0.52;
+    this.scene.environment = createOutdoorEnvironmentTexture(this.renderer, this.timeOfDay);
+    this.scene.environmentIntensity = initialLighting.envIntensity;
 
     this.camera = new THREE.PerspectiveCamera(58, w / h, 0.1, 1400);
     this.camera.position.set(3.2, 1.85, 3.0);
     this.camera.lookAt(0.1, 0.72, -0.35);
 
-    this.hemiLight = new THREE.HemisphereLight(0xa8c8ea, 0x665e55, 0.56);
+    this.hemiLight = new THREE.HemisphereLight(
+      initialLighting.hemiSkyHex,
+      initialLighting.hemiGroundHex,
+      initialLighting.hemiIntensity
+    );
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff0d4, 1.62);
-    this.sunLight.position.set(24, 38, -16);
+    this.sunLight = new THREE.DirectionalLight(initialLighting.sunColorHex, initialLighting.sunIntensity);
+    this.sunLight.position.set(
+      initialLighting.sunDir.x * initialLighting.sunDistance,
+      initialLighting.sunDir.y * initialLighting.sunDistance,
+      initialLighting.sunDir.z * initialLighting.sunDistance
+    );
     const shadowSize = this.isSoftwareGl ? 512 : 1536;
     this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
-    this.sunLight.shadow.camera.near = 1;
-    this.sunLight.shadow.camera.far = 110;
-    this.sunLight.shadow.camera.left = -28;
-    this.sunLight.shadow.camera.right = 28;
-    this.sunLight.shadow.camera.top = 28;
-    this.sunLight.shadow.camera.bottom = -28;
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.025;
+    this.sunLight.shadow.camera.near = initialLighting.shadowNear;
+    this.sunLight.shadow.camera.far = initialLighting.shadowFar;
+    this.sunLight.shadow.camera.left = -initialLighting.shadowFrustumHalf;
+    this.sunLight.shadow.camera.right = initialLighting.shadowFrustumHalf;
+    this.sunLight.shadow.camera.top = initialLighting.shadowFrustumHalf;
+    this.sunLight.shadow.camera.bottom = -initialLighting.shadowFrustumHalf;
+    this.sunLight.shadow.radius = initialLighting.shadowRadius;
+    this.sunLight.shadow.bias = initialLighting.shadowBias;
+    this.sunLight.shadow.normalBias = initialLighting.shadowNormalBias;
     this.scene.add(this.sunLight, this.sunLight.target);
 
-    this.rimLight = new THREE.DirectionalLight(0xc2d8ee, 0.42);
-    this.rimLight.position.set(-16, 14, 20);
+    this.rimLight = new THREE.DirectionalLight(initialLighting.rimColorHex, initialLighting.rimIntensity);
+    this.rimLight.position.set(-initialLighting.sunDir.x * 28, 13, -initialLighting.sunDir.z * 28);
     this.scene.add(this.rimLight);
 
     // Single shared pair of active-vehicle headlights (avoids 17 simultaneous SpotLights in PBR shaders)
@@ -437,12 +463,19 @@ export class GameEngine {
     window.addEventListener('resize', this.onResize);
     this.applyQuality(this.quality);
 
-    // Optional GPU Post-Processing (Bloom + ACES Output)
+    // Real-time planar road reflection pass for wet asphalt puddles
+    this.planarReflection = createPlanarRoadReflectionController(this.isSoftwareGl, w, h);
+
+    // Real-time masked camera motion blur keeping the active player car razor sharp
+    this.motionBlur = createCameraMotionBlurController(this.isSoftwareGl, w, h);
+
+    // Optional GPU Post-Processing (Bloom + Masked Motion Blur + ACES Output)
     if (!this.isSoftwareGl) {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.24, 0.35, 0.92);
       this.composer.addPass(this.bloomPass);
+      this.composer.addPass(this.motionBlur.composerPass);
       this.composer.addPass(new OutputPass());
     }
 
@@ -780,9 +813,8 @@ export class GameEngine {
       this.scene.fog.far = this.worldMapMode === 'urmia' ? Math.max(2400, gs.viewDistance * 3.8) : Math.max(260, gs.viewDistance * 0.96);
     }
 
-    // Reflection & AO lighting response
-    this.scene.environmentIntensity = Math.max(0.15, Math.min(0.95, gs.reflectionQuality));
-    this.hemiLight.intensity = gs.ambientOcclusion ? 0.56 : 0.42;
+    // Keep time-of-day lighting, soft shadow frustum, and fog synchronized after quality changes
+    this.envEffects?.forceSync();
 
     this.openWorld?.setVegetationDensity(gs.vegetationDensity);
     this.realUrmia?.setVegetationDensity(gs.vegetationDensity);
@@ -984,8 +1016,13 @@ export class GameEngine {
       this.camera.position.set(car.x - sin * dist, car.y + height, car.z - cos * dist);
       this.camera.lookAt(car.x + sin * 1.8, car.y + 0.78, car.z + cos * 1.8);
     }
+    this.envEffects.getSunOffset(this._sunOffsetVec);
     this.sunLight.target.position.set(car.x, car.y, car.z);
-    this.sunLight.position.set(car.x + 24, car.y + 38, car.z - 16);
+    this.sunLight.position.set(
+      car.x + this._sunOffsetVec.x,
+      car.y + this._sunOffsetVec.y,
+      car.z + this._sunOffsetVec.z
+    );
   }
 
   private teleportTo(x: number, z: number, yaw = 0): void {
@@ -1152,6 +1189,8 @@ export class GameEngine {
     this.renderer.setSize(w, h);
     this.composer?.setSize(w, h);
     this.bloomPass?.setSize(w, h);
+    this.planarReflection.resize(w, h);
+    this.motionBlur.resize(w, h);
     if (this.usePostProcessing && this.composer) {
       this.composer.render();
     } else {
@@ -1541,9 +1580,14 @@ export class GameEngine {
       );
     }
 
-    // Follow shadow frustum around active focus
+    // Follow shadow frustum around active focus along the live solar direction
+    this.envEffects.getSunOffset(this._sunOffsetVec);
     this.sunLight.target.position.set(activeFocusX, activeFocusY, activeFocusZ);
-    this.sunLight.position.set(activeFocusX + 24, activeFocusY + 38, activeFocusZ - 16);
+    this.sunLight.position.set(
+      activeFocusX + this._sunOffsetVec.x,
+      activeFocusY + this._sunOffsetVec.y,
+      activeFocusZ + this._sunOffsetVec.z
+    );
 
     // Decay trauma
     this.cameraTrauma = Math.max(0, this.cameraTrauma - dt * 2.2);
@@ -1575,10 +1619,13 @@ export class GameEngine {
       activeCarRenderY,
       activeCarRenderZ,
       this.world.car.waterDepth,
-      this.worldMapMode === 'urmia'
+      this.worldMapMode === 'urmia',
+      this.camera.position.y
     );
 
-    // Sync time-of-day window glow, shopfront lights, streetlamps & wet asphalt to real Urmia materials
+    // Sync time-of-day window glow, shopfront lights, streetlamps & wet asphalt
+    const puddleParams = computePuddleWeatherParams(this.weather);
+    const skyCol = this.scene.background instanceof THREE.Color ? this.scene.background : undefined;
     if (this.realUrmia && this.worldMapMode === 'urmia') {
       const refWin = this.openWorld.windowMaterials[0]?.emissiveIntensity ?? 0;
       for (const wm of this.realUrmia.windowMaterials) {
@@ -1586,9 +1633,21 @@ export class GameEngine {
       }
       this.realUrmia.lampBulbMaterial.emissiveIntensity = this.openWorld.lampBulbMaterial.emissiveIntensity;
       this.realUrmia.syncAsphaltWetness(
-        this.openWorld.roadMaterial.roughness,
-        this.openWorld.roadMaterial.metalness,
-        this.openWorld.roadMaterial.envMapIntensity
+        puddleParams.roadRoughness,
+        puddleParams.roadMetalness,
+        puddleParams.envMapIntensity,
+        puddleParams.puddleCoverage,
+        skyCol
+      );
+      const volState = this.envEffects.getVolumetricState();
+      if (volState) this.realUrmia.syncMountainAtmosphere(volState);
+    } else {
+      this.openWorld.syncAsphaltWetness(
+        puddleParams.roadRoughness,
+        puddleParams.roadMetalness,
+        puddleParams.envMapIntensity,
+        puddleParams.puddleCoverage,
+        skyCol
       );
     }
 
@@ -1652,10 +1711,40 @@ export class GameEngine {
       this.emitHudIfChanged(activeFocusX, activeFocusZ, activeWp?.label ?? '', activeRegion);
     }
 
+    // Real-time planar reflection pass mirroring cars, buildings, and sky onto wet road puddles
+    const activeRoadWorld = this.worldMapMode === 'urmia' && this.realUrmia ? this.realUrmia : this.openWorld;
+    const planarState = this.planarReflection.render(
+      this.renderer,
+      this.scene,
+      this.camera,
+      activeCarRenderY,
+      activeRoadWorld.getAsphaltMaterials(),
+      this.weather,
+      this.elapsed
+    );
+    activeRoadWorld.setPlanarReflection(planarState);
+
+    // Masked camera motion blur (keeps active player car silhouette razor sharp)
+    const activeCarRoot = this.vehicleRigs[this.world.activeVehicleIndex]?.root ?? null;
+    this.camera.updateMatrixWorld();
+    this.motionBlur.update(
+      dt,
+      this.camera,
+      this.world.mode === 'car' ? this.world.car.speed : 0,
+      this.world.carCameraMode,
+      this.world.mode === 'car',
+      this.phase !== 'playing' || this.garageOpen || this.mapOpen,
+      activeCarRenderX,
+      activeCarRenderY,
+      activeCarRenderZ,
+      activeCarRenderYaw
+    );
+
     if (this.usePostProcessing && this.composer) {
+      this.motionBlur.prepareMask(this.renderer, this.scene, this.camera, activeCarRoot);
       this.composer.render();
     } else {
-      this.renderer.render(this.scene, this.camera);
+      this.motionBlur.renderDirect(this.renderer, this.scene, this.camera, activeCarRoot);
     }
 
     if (this.isSoftwareGl) {
@@ -2001,6 +2090,8 @@ export class GameEngine {
     this.openWorld.dispose();
     this.realUrmia?.dispose();
     this.envEffects.dispose();
+    this.planarReflection.dispose();
+    this.motionBlur.dispose();
     this.audio.dispose();
     this.composer?.dispose();
     if (this.scene.environment) {

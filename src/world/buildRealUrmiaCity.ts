@@ -32,6 +32,23 @@ import {
   createCrackedRockPbrSet,
   createSculptedBoulderGeometry,
 } from '../scene/rockNormalMap';
+import {
+  attachArchitecturalCornerAO,
+  attachGutterEdgeAO,
+  createCornerGradientAOMaterial,
+  createVehicleContactAOTexture,
+} from '../scene/ambientOcclusion';
+import {
+  buildParkedCarModelCatalog,
+  createParkedCarMaterialSet,
+  mountInstancedParkedCarGroup,
+  selectParkedCarModel,
+  type ParkedCarModelId,
+} from '../scene/highPolyParkedCars';
+import {
+  attachMountainHeightFog,
+  type VolumetricMountainUniformState,
+} from '../scene/volumetricMountainAtmosphere';
 import type { GraphicsQuality } from '../types/game';
 import {
   findNearestUrmiaRoad,
@@ -70,7 +87,16 @@ export interface RealUrmiaCityRig {
   colliderGrid: SpatialHashGrid;
   wallCollidersForCamera: THREE.Object3D[];
   roadMaterial: THREE.MeshStandardMaterial;
-  syncAsphaltWetness: (roughness: number, metalness: number, envMapIntensity: number) => void;
+  syncAsphaltWetness: (
+    roughness: number,
+    metalness: number,
+    envMapIntensity: number,
+    puddleCoverage?: number,
+    skyColor?: THREE.Color
+  ) => void;
+  setPlanarReflection: (state: import('../scene/planarRoadReflection').PlanarReflectionState | null) => void;
+  getAsphaltMaterials: () => readonly THREE.MeshStandardMaterial[];
+  syncMountainAtmosphere: (state: VolumetricMountainUniformState) => void;
   windowMaterials: THREE.MeshStandardMaterial[];
   lampBulbMaterial: THREE.MeshStandardMaterial;
   setCheckpoint: (pos: { x: number; z: number } | null, isFinish?: boolean) => void;
@@ -348,6 +374,55 @@ function buildCurbStrips(
       pushTriNormal(normals, x0, y0, z0, x3, y3, z3, x2, y2, z2);
     }
     uvs.push(0, 0, 0, v1, 1, 0, 1, 0, 0, v1, 1, v1);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  return geo;
+}
+
+/**
+ * Builds soft-gradient gutter contact AO ribbons hugging the asphalt side of both road curbs
+ * (v=0 flush at the curb face, v=1 feathered cleanly outward across the gutter lane).
+ */
+function buildGutterAORibbons(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  halfWidth: number,
+  ya: number,
+  yb: number,
+  aoWidth = 0.68,
+  sampleY?: (x: number, z: number) => number
+): THREE.BufferGeometry | null {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const segLen = Math.hypot(dx, dz);
+  if (segLen < 0.4) return null;
+  const px = -dz / segLen;
+  const pz = dx / segLen;
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const u1 = segLen * 0.25;
+
+  for (const side of [-1, 1]) {
+    const outer = halfWidth + 0.015; // Flush against curb face
+    const inner = Math.max(0.2, outer - aoWidth); // Feather inward toward road center
+    const x0 = ax + px * side * outer, z0 = az + pz * side * outer;
+    const x1 = ax + px * side * inner, z1 = az + pz * side * inner;
+    const x2 = bx + px * side * outer, z2 = bz + pz * side * outer;
+    const x3 = bx + px * side * inner, z3 = bz + pz * side * inner;
+    const y0 = (sampleY ? sampleY(x0, z0) : ya) + 0.014;
+    const y1 = (sampleY ? sampleY(x1, z1) : ya) + 0.014;
+    const y2 = (sampleY ? sampleY(x2, z2) : yb) + 0.014;
+    const y3 = (sampleY ? sampleY(x3, z3) : yb) + 0.014;
+    positions.push(x0, y0, z0, x2, y2, z2, x1, y1, z1, x1, y1, z1, x2, y2, z2, x3, y3, z3);
+    normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
+    // v=0 at curb seam (darkest), v=1 feathered into asphalt
+    uvs.push(0, 0, u1, 0, 0, 1, 0, 1, u1, 0, u1, 1);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -916,110 +991,6 @@ function buildSquareMonument(
   };
 }
 
-/**
- * Builds a clean low-poly parked Iranian sedan silhouette (body + cabin + dark glass + tires).
- */
-function buildParkedCarParts(): {
-  bodyGeo: THREE.BufferGeometry;
-  glassGeo: THREE.BufferGeometry;
-  wheelGeo: THREE.BufferGeometry;
-  rimGeo: THREE.BufferGeometry;
-  headGeo: THREE.BufferGeometry;
-  tailGeo: THREE.BufferGeometry;
-} {
-  const parts: THREE.BufferGeometry[] = [];
-  // Sculpted lower hull (true Iranian sedan scale: 1.76m W × 4.34m L × 1.42m H)
-  const lower = new THREE.BoxGeometry(1.74, 0.48, 4.24);
-  lower.translate(0, 0.52, 0);
-  parts.push(prepForMerge(lower));
-  // Tapered front & rear bumper fascias
-  const frontBump = new THREE.BoxGeometry(1.76, 0.28, 0.36);
-  frontBump.translate(0, 0.35, 2.02);
-  parts.push(prepForMerge(frontBump));
-  const rearBump = new THREE.BoxGeometry(1.76, 0.30, 0.32);
-  rearBump.translate(0, 0.37, -2.02);
-  parts.push(prepForMerge(rearBump));
-  // Slightly sloped hood cap & trunk lip
-  const hood = new THREE.BoxGeometry(1.66, 0.10, 1.18);
-  hood.rotateX(0.06);
-  hood.translate(0, 0.77, 1.38);
-  parts.push(prepForMerge(hood));
-  const trunk = new THREE.BoxGeometry(1.64, 0.10, 0.72);
-  trunk.rotateX(-0.04);
-  trunk.translate(0, 0.80, -1.62);
-  parts.push(prepForMerge(trunk));
-  // Side wing mirrors (body-colored)
-  for (const sx of [-0.94, 0.94]) {
-    const mir = new THREE.BoxGeometry(0.18, 0.10, 0.14);
-    mir.translate(sx, 0.92, 0.62);
-    parts.push(prepForMerge(mir));
-  }
-  // Sculpted trapezoidal cabin greenhouse via extruded side profile
-  const cabShape = new THREE.Shape();
-  cabShape.moveTo(-1.32, 0.0);
-  cabShape.lineTo(1.24, 0.0);
-  cabShape.lineTo(0.68, 0.56);
-  cabShape.lineTo(-0.78, 0.56);
-  cabShape.closePath();
-  const roof = new THREE.ExtrudeGeometry(cabShape, { depth: 1.44, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.04, bevelSegments: 1 });
-  roof.rotateY(-Math.PI / 2);
-  roof.translate(0.72, 0.79, -0.05);
-  parts.push(prepForMerge(roof));
-  const bodyGeo = mergeGeometries(parts, false)!;
-  parts.forEach((g) => g.dispose());
-
-  // Recessed windshield + side/rear glass band with slightly inset A/C pillar framing
-  const gShape = new THREE.Shape();
-  gShape.moveTo(-1.24, 0.06);
-  gShape.lineTo(1.16, 0.06);
-  gShape.lineTo(0.66, 0.48);
-  gShape.lineTo(-0.75, 0.48);
-  gShape.closePath();
-  const glassGeo = new THREE.ExtrudeGeometry(gShape, { depth: 1.54, bevelEnabled: false });
-  glassGeo.rotateY(-Math.PI / 2);
-  glassGeo.translate(0.77, 0.80, -0.05);
-
-  const wParts: THREE.BufferGeometry[] = [];
-  const rParts: THREE.BufferGeometry[] = [];
-  for (const [wx, wz] of [[-0.84, 1.32], [0.84, 1.32], [-0.84, -1.26], [0.84, -1.26]]) {
-    const w = new THREE.CylinderGeometry(0.32, 0.32, 0.23, 14);
-    w.rotateZ(Math.PI / 2);
-    w.translate(wx, 0.32, wz);
-    wParts.push(prepForMerge(w));
-
-    const rim = new THREE.CylinderGeometry(0.19, 0.19, 0.25, 10);
-    rim.rotateZ(Math.PI / 2);
-    rim.translate(wx, 0.32, wz);
-    rParts.push(prepForMerge(rim));
-  }
-  // Dark front radiator grille tucked into glass/dark trim
-  const grille = new THREE.BoxGeometry(0.78, 0.18, 0.08);
-  grille.translate(0, 0.50, 2.15);
-  wParts.push(prepForMerge(grille));
-  const wheelGeo = mergeGeometries(wParts, false)!;
-  wParts.forEach((g) => g.dispose());
-  const rimGeo = mergeGeometries(rParts, false)!;
-  rParts.forEach((g) => g.dispose());
-
-  // Front headlights & rear taillights
-  const hParts: THREE.BufferGeometry[] = [];
-  const tParts: THREE.BufferGeometry[] = [];
-  for (const sx of [-0.62, 0.62]) {
-    const hl = new THREE.BoxGeometry(0.34, 0.13, 0.08);
-    hl.translate(sx, 0.60, 2.14);
-    hParts.push(prepForMerge(hl));
-
-    const tl = new THREE.BoxGeometry(0.38, 0.14, 0.08);
-    tl.translate(sx, 0.64, -2.14);
-    tParts.push(prepForMerge(tl));
-  }
-  const headGeo = mergeGeometries(hParts, false)!;
-  hParts.forEach((g) => g.dispose());
-  const tailGeo = mergeGeometries(tParts, false)!;
-  tParts.forEach((g) => g.dispose());
-
-  return { bodyGeo, glassGeo, wheelGeo, rimGeo, headGeo, tailGeo };
-}
 
 export function buildRealUrmiaCity(
   data: UrmiaCityData,
@@ -1157,6 +1128,7 @@ export function buildRealUrmiaCity(
     ),
     MOUNTAIN_TERRAIN_NOISE_CONFIG
   );
+  const mountainFogUniforms = attachMountainHeightFog(outerMountainMat);
 
   // Authentic Urmia valley, orchard basin & Zagros limestone biome palette
   // THREE.Color.setHex() properly converts sRGB hex values into linear vertex color space!
@@ -1504,7 +1476,26 @@ export function buildRealUrmiaCity(
       side: THREE.DoubleSide,
     })
   );
-  const curbMat = registerMat(new THREE.MeshStandardMaterial({ color: 0xcbc3b6, roughness: 0.86, metalness: 0.0 }));
+  const curbMat = attachGutterEdgeAO(
+    registerMat(new THREE.MeshStandardMaterial({ color: 0xcbc3b6, roughness: 0.86, metalness: 0.0 })),
+    { minAo: 0.52, fadeUv: 0.58, variantId: 'urmia-curb' }
+  );
+  const gutterAoMat = registerMat(createCornerGradientAOMaterial(0.56, anisotropy));
+  const parkedCarAoTex = registerTex(createVehicleContactAOTexture('car', anisotropy));
+  const parkedCarAoMat = registerMat(
+    new THREE.MeshBasicMaterial({
+      map: parkedCarAoTex,
+      transparent: true,
+      opacity: 0.84,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    })
+  );
+  const parkedCarAoGeo = new THREE.PlaneGeometry(2.55, 5.15);
+  parkedCarAoGeo.rotateX(-Math.PI / 2);
+  landmarkGeos.add(parkedCarAoGeo);
   const laneMarkMat = registerMat(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.72, side: THREE.DoubleSide }));
   const yellowLineMat = registerMat(new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.7, side: THREE.DoubleSide }));
   const parkGrassMat = attachTerrainProceduralNoise(
@@ -1653,13 +1644,56 @@ export function buildRealUrmiaCity(
       })
     );
 
-  const warmBrickMat = makeFacadeMat(brickWarmPbr, 0xffdfa8, 0.84, 0.04);
-  const ochreBrickMat = makeFacadeMat(brickOchrePbr, 0xffe4b8, 0.82, 0.04);
-  const creamTravertineMat = makeFacadeMat(travertinePbr, 0xffe8c2, 0.78, 0.05);
-  const stuccoBeigeMat = makeFacadeMat(stuccoBeigePbr, 0xffebd0, 0.88, 0.02);
-  const commercialGlassMat = makeFacadeMat(commercialFacade, 0xdbeafe, 0.34, 0.38);
-  const civicStoneMat = makeFacadeMat(civicFacade, 0xfff0c8, 0.76, 0.06);
-  const groundShopMat = makeFacadeMat(groundShopPbr, 0xffe2ad, 0.68, 0.14);
+  const warmBrickMat = attachArchitecturalCornerAO(makeFacadeMat(brickWarmPbr, 0xffdfa8, 0.84, 0.04), {
+    minAo: 0.62,
+    baseFadeUv: 0.28,
+    topCreaseStrength: 0.14,
+    edgeCreaseStrength: 0.12,
+    variantId: 'urmia-warmbrick',
+  });
+  const ochreBrickMat = attachArchitecturalCornerAO(makeFacadeMat(brickOchrePbr, 0xffe4b8, 0.82, 0.04), {
+    minAo: 0.62,
+    baseFadeUv: 0.28,
+    topCreaseStrength: 0.14,
+    edgeCreaseStrength: 0.12,
+    variantId: 'urmia-ochrebrick',
+  });
+  const creamTravertineMat = attachArchitecturalCornerAO(makeFacadeMat(travertinePbr, 0xffe8c2, 0.78, 0.05), {
+    minAo: 0.64,
+    baseFadeUv: 0.26,
+    topCreaseStrength: 0.14,
+    edgeCreaseStrength: 0.11,
+    variantId: 'urmia-travertine',
+  });
+  const stuccoBeigeMat = attachArchitecturalCornerAO(makeFacadeMat(stuccoBeigePbr, 0xffebd0, 0.88, 0.02), {
+    minAo: 0.60,
+    baseFadeUv: 0.30,
+    topCreaseStrength: 0.14,
+    edgeCreaseStrength: 0.12,
+    variantId: 'urmia-stucco',
+  });
+  const commercialGlassMat = attachArchitecturalCornerAO(makeFacadeMat(commercialFacade, 0xdbeafe, 0.34, 0.38), {
+    minAo: 0.68,
+    baseFadeUv: 0.24,
+    topCreaseStrength: 0.10,
+    edgeCreaseStrength: 0.08,
+    variantId: 'urmia-commglass',
+  });
+  const civicStoneMat = attachArchitecturalCornerAO(makeFacadeMat(civicFacade, 0xfff0c8, 0.76, 0.06), {
+    minAo: 0.56,
+    baseFadeUv: 0.32,
+    topCreaseStrength: 0.15,
+    edgeCreaseStrength: 0.12,
+    variantId: 'urmia-civic',
+  });
+  const groundShopMat = attachArchitecturalCornerAO(makeFacadeMat(groundShopPbr, 0xffe2ad, 0.68, 0.14), {
+    minAo: 0.42,
+    baseFadeUv: 0.46,
+    topCreaseStrength: 0.18,
+    topFadeUv: 0.16,
+    edgeCreaseStrength: 0.12,
+    variantId: 'urmia-shop',
+  });
 
   const plinthStoneMat = registerMat(new THREE.MeshStandardMaterial({ color: 0x3b3936, roughness: 0.82, metalness: 0.05 }));
   const roofMat = registerMat(
@@ -1708,18 +1742,18 @@ export function buildRealUrmiaCity(
     registerMat(new THREE.MeshStandardMaterial({ color: 0x1e3a8a, roughness: 0.85 })),
     registerMat(new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.85 })),
   ];
-  const parkedCarBodyMats = [
-    registerMat(new THREE.MeshStandardMaterial({ color: 0xeef2f6, roughness: 0.38, metalness: 0.35 })),
-    registerMat(new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.35, metalness: 0.5 })),
-    registerMat(new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.4, metalness: 0.45 })),
-    registerMat(new THREE.MeshStandardMaterial({ color: 0x7f1d1d, roughness: 0.38, metalness: 0.4 })),
-    registerMat(new THREE.MeshStandardMaterial({ color: 0x1e3a5f, roughness: 0.38, metalness: 0.45 })),
-  ];
-  const parkedGlassMat = registerMat(new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.14, metalness: 0.55 }));
-  const tireMat = registerMat(new THREE.MeshStandardMaterial({ color: 0x1f242c, roughness: 0.92 }));
-  const alloyRimMat = registerMat(new THREE.MeshStandardMaterial({ color: 0xc8d0d8, roughness: 0.34, metalness: 0.78 }));
-  const carHeadlightMat = registerMat(new THREE.MeshStandardMaterial({ color: 0xf8fafc, emissive: 0xfff4cc, emissiveIntensity: 0.25, roughness: 0.2 }));
-  const carTaillightMat = registerMat(new THREE.MeshStandardMaterial({ color: 0xb91c1c, emissive: 0xdc2626, emissiveIntensity: 0.3, roughness: 0.25 }));
+  const parkedCarMats = createParkedCarMaterialSet(isSoftwareGl);
+  if (parkedCarMats.clearCoatNormalMap) registerTex(parkedCarMats.clearCoatNormalMap);
+  parkedCarMats.bodyMats.forEach((m) => registerMat(m));
+  registerMat(parkedCarMats.glassMat);
+  registerMat(parkedCarMats.trimMat);
+  registerMat(parkedCarMats.chromeMat);
+  registerMat(parkedCarMats.tireMat);
+  registerMat(parkedCarMats.rimMat);
+  registerMat(parkedCarMats.headMat);
+  registerMat(parkedCarMats.amberMat);
+  registerMat(parkedCarMats.tailMat);
+  registerMat(parkedCarMats.plateMat);
   const bollardMat = registerMat(new THREE.MeshStandardMaterial({ color: 0x3b424c, roughness: 0.52, metalness: 0.45 }));
   const awningValanceMat = registerMat(new THREE.MeshStandardMaterial({ color: 0xf1ece1, roughness: 0.88 }));
   const lampBulbMaterial = registerMat(
@@ -1879,7 +1913,7 @@ export function buildRealUrmiaCity(
   const busBackGeo = new THREE.BoxGeometry(3.2, 2.1, 0.08);
   const busBenchGeo = new THREE.BoxGeometry(2.2, 0.12, 0.48);
   const busSignGeo = new THREE.BoxGeometry(0.82, 0.52, 0.1);
-  const parkedParts = buildParkedCarParts();
+  const parkedCarCatalog = buildParkedCarModelCatalog();
   [
     trunkGeo,
     broadGeo,
@@ -1897,12 +1931,8 @@ export function buildRealUrmiaCity(
     busBackGeo,
     busBenchGeo,
     busSignGeo,
-    parkedParts.bodyGeo,
-    parkedParts.glassGeo,
-    parkedParts.wheelGeo,
-    parkedParts.rimGeo,
-    parkedParts.headGeo,
-    parkedParts.tailGeo,
+    ...parkedCarCatalog.peugeot_405.allGeos,
+    ...parkedCarCatalog.paykan.allGeos,
   ].forEach((g) => landmarkGeos.add(g));
 
   // Fast spatial lookup grids for infill safety checks (never overlap real buildings, parks, water, parkings!)
@@ -2267,7 +2297,7 @@ export function buildRealUrmiaCity(
     const lampCandidates: { x: number; z: number; yaw: number }[] = [];
     const treeCandidates: { x: number; z: number; scale: number; isPine: boolean }[] = [];
     const bollardCandidates: { x: number; z: number }[] = [];
-    const parkedCars: { x: number; z: number; yaw: number; colorIdx: number }[] = [];
+    const parkedCars: { x: number; z: number; yaw: number; colorIdx: number; modelId: ParkedCarModelId }[] = [];
     const placedInfill: { x: number; z: number; r: number }[] = [];
     let infillCount = 0;
 
@@ -2364,6 +2394,8 @@ export function buildRealUrmiaCity(
           if (isMajor || isCollector) {
             const curb = buildCurbStrips(sax, saz, sbx, sbz, halfW, yaBase + 0.058, ybBase + 0.058, 0.28, sampleCurbY);
             if (curb) push(curbMat, curb);
+            const gutterAo = buildGutterAORibbons(sax, saz, sbx, sbz, halfW, ya, yb, 0.72, sampleRoadY);
+            if (gutterAo) push(gutterAoMat, gutterAo);
           }
         }
         const subLen = Math.hypot(sbx - sax, sbz - saz);
@@ -2439,7 +2471,8 @@ export function buildRealUrmiaCity(
             x: px,
             z: pz,
             yaw: side > 0 ? yaw : yaw + Math.PI,
-            colorIdx: Math.floor(hash2D(px, pz, 55) * parkedCarBodyMats.length),
+            colorIdx: Math.floor(hash2D(px, pz, 55) * parkedCarMats.bodyMats.length),
+            modelId: selectParkedCarModel(hash2D(px, pz, 137)),
           });
         }
       }
@@ -2861,6 +2894,7 @@ export function buildRealUrmiaCity(
         mat === seljukBrickMat;
       mesh.castShadow = !isSoftwareGl && isFacade;
       mesh.receiveShadow = true;
+      if (mat === gutterAoMat) mesh.renderOrder = 1;
       group.add(mesh);
       if (isFacade) cameraWalls.push(mesh);
     }
@@ -2895,45 +2929,29 @@ export function buildRealUrmiaCity(
       mountChunkSpecies(pineList, pineGeo, leafPineMat, 1.31);
     }
 
-    // Instanced Parked Roadside Cars (terrain-snapped, with rims, headlights & taillights!)
+    // Instanced High-Poly Parked Roadside Iranian Sedans (Peugeot 405 GLX & classic Paykan 1600)
     if (parkedCars.length > 0) {
-      const glassInst = new THREE.InstancedMesh(parkedParts.glassGeo, parkedGlassMat, parkedCars.length);
-      const wheelInst = new THREE.InstancedMesh(parkedParts.wheelGeo, tireMat, parkedCars.length);
-      const rimInst = new THREE.InstancedMesh(parkedParts.rimGeo, alloyRimMat, parkedCars.length);
-      const headInst = new THREE.InstancedMesh(parkedParts.headGeo, carHeadlightMat, parkedCars.length);
-      const tailInst = new THREE.InstancedMesh(parkedParts.tailGeo, carTaillightMat, parkedCars.length);
+      const peugeotSpots = parkedCars
+        .filter((pc) => pc.modelId === 'peugeot_405')
+        .map((pc) => ({ x: pc.x, y: demY(pc.x, pc.z) + 0.08, z: pc.z, yaw: pc.yaw, colorIdx: pc.colorIdx }));
+      const paykanSpots = parkedCars
+        .filter((pc) => pc.modelId === 'paykan')
+        .map((pc) => ({ x: pc.x, y: demY(pc.x, pc.z) + 0.08, z: pc.z, yaw: pc.yaw, colorIdx: pc.colorIdx }));
+
+      mountInstancedParkedCarGroup(group, parkedCarCatalog.peugeot_405, parkedCarMats, peugeotSpots, !isSoftwareGl);
+      mountInstancedParkedCarGroup(group, parkedCarCatalog.paykan, parkedCarMats, paykanSpots, !isSoftwareGl);
+
+      const aoInst = new THREE.InstancedMesh(parkedCarAoGeo, parkedCarAoMat, parkedCars.length);
       parkedCars.forEach((pc, i) => {
-        dummy.position.set(pc.x, demY(pc.x, pc.z) + 0.08, pc.z);
+        dummy.position.set(pc.x, demY(pc.x, pc.z) + 0.068, pc.z);
         dummy.rotation.set(0, pc.yaw, 0);
         dummy.scale.setScalar(1);
         dummy.updateMatrix();
-        glassInst.setMatrixAt(i, dummy.matrix);
-        wheelInst.setMatrixAt(i, dummy.matrix);
-        rimInst.setMatrixAt(i, dummy.matrix);
-        headInst.setMatrixAt(i, dummy.matrix);
-        tailInst.setMatrixAt(i, dummy.matrix);
+        aoInst.setMatrixAt(i, dummy.matrix);
       });
-      glassInst.instanceMatrix.needsUpdate = true;
-      wheelInst.instanceMatrix.needsUpdate = true;
-      rimInst.instanceMatrix.needsUpdate = true;
-      headInst.instanceMatrix.needsUpdate = true;
-      tailInst.instanceMatrix.needsUpdate = true;
-      group.add(glassInst, wheelInst, rimInst, headInst, tailInst);
-
-      parkedCarBodyMats.forEach((cMat, cIdx) => {
-        const subset = parkedCars.filter((pc) => pc.colorIdx === cIdx);
-        if (subset.length === 0) return;
-        const bInst = new THREE.InstancedMesh(parkedParts.bodyGeo, cMat, subset.length);
-        subset.forEach((pc, i) => {
-          dummy.position.set(pc.x, demY(pc.x, pc.z) + 0.08, pc.z);
-          dummy.rotation.set(0, pc.yaw, 0);
-          dummy.scale.setScalar(1);
-          dummy.updateMatrix();
-          bInst.setMatrixAt(i, dummy.matrix);
-        });
-        bInst.instanceMatrix.needsUpdate = true;
-        group.add(bInst);
-      });
+      aoInst.instanceMatrix.needsUpdate = true;
+      aoInst.renderOrder = 2;
+      group.add(aoInst);
     }
 
     // Instanced Sidewalk Bollards
@@ -3479,6 +3497,17 @@ export function buildRealUrmiaCity(
     wallCollidersForCamera,
     roadMaterial,
     syncAsphaltWetness: asphaltSystem.syncWetness,
+    setPlanarReflection: asphaltSystem.setPlanarReflection,
+    getAsphaltMaterials: asphaltSystem.getMaterials,
+    syncMountainAtmosphere(state: VolumetricMountainUniformState) {
+      mountainFogUniforms.uMtnFogDensity.value = state.fogDensity;
+      mountainFogUniforms.uMtnFogColor.value.setHex(state.fogColorHex);
+      mountainFogUniforms.uMtnFogLitColor.value.setHex(state.fogLitColorHex);
+      mountainFogUniforms.uMtnSunDir.value.copy(state.sunDir);
+      mountainFogUniforms.uMtnScatterG.value = state.scatterG;
+      mountainFogUniforms.uMtnHeightScale.value = state.fogHeightScaleM;
+      mountainFogUniforms.uMtnFogTime.value = state.time;
+    },
     windowMaterials,
     lampBulbMaterial,
     setCheckpoint,

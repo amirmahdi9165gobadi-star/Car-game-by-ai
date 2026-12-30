@@ -5,6 +5,7 @@ import {
   createRotorMaterial,
   createTireMaterial,
 } from './automotiveDetail';
+import { applyCarClearCoat } from './carPaintClearCoat';
 import {
   createContactShadowTexture,
   createDashboardClusterTexture,
@@ -179,31 +180,33 @@ export function buildPeugeot405(
   // Ground contact shadow
   const shadowTex = createContactShadowTexture();
   const contactShadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.35, 4.95),
+    new THREE.PlaneGeometry(2.55, 5.15),
     new THREE.MeshBasicMaterial({
       map: shadowTex,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.86,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     })
   );
   contactShadow.rotation.x = -Math.PI / 2;
-  contactShadow.position.y = 0.015;
+  contactShadow.position.y = 0.022;
+  contactShadow.renderOrder = 2;
   root.add(contactShadow);
 
   const bodyTiltGroup = new THREE.Group();
   root.add(bodyTiltGroup);
 
   // --- Calibrated PBR Automotive Materials (natural metallic paint, smoked glass, matte trim) ---
-  const bodyPaintMat = new THREE.MeshPhysicalMaterial({
-    color: 0x7c858e,
-    metalness: 0.42,
-    roughness: 0.27,
-    clearcoat: isSoftwareGl ? 0.35 : 0.62,
-    clearcoatRoughness: 0.11,
-    envMapIntensity: 0.6,
-    reflectivity: 0.58,
-  });
+  const bodyPaintMat = new THREE.MeshPhysicalMaterial({ color: 0x7c858e });
+  applyCarClearCoat(
+    bodyPaintMat,
+    { finishStyle: 'metallic', clearcoat: 1.0, metalness: 0.54, roughness: 0.25 },
+    isSoftwareGl,
+    100
+  );
 
   const darkTrimMat = new THREE.MeshStandardMaterial({
     color: 0x1b1e22,
@@ -1315,9 +1318,7 @@ export function buildPeugeot405(
     },
     applyCustomization(cust: VehicleCustomization) {
       bodyPaintMat.color.set(cust.paintColor);
-      bodyPaintMat.metalness = THREE.MathUtils.clamp(cust.metalness, 0.14, 0.56);
-      bodyPaintMat.roughness = THREE.MathUtils.clamp(cust.roughness, 0.22, 0.72);
-      bodyPaintMat.clearcoat = THREE.MathUtils.clamp(cust.clearcoat, 0, 1) * 0.65;
+      applyCarClearCoat(bodyPaintMat, cust, isSoftwareGl, 100);
       rimMat.color.set(cust.rimColor);
     },
   };

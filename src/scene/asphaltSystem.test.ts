@@ -104,3 +104,65 @@ test('asphalt reference texture URLs point to actual local workspace assets', ()
   assert.equal(ASPHALT_UTILITY_TEXTURE_URL, '/assets/aistudio/cMesh_TexturePack01_Utility_0024_ba95b880.jpg');
   assert.equal(ASPHALT_MASK_TEXTURE_URL, '/assets/aistudio/cMesh_TexturePack01_Mask_0027_f1d7e645.jpg');
 });
+
+test('synthesizePuddleRoughnessBuffers cleanly splits mirror-gloss puddles from matte dry asphalt', async () => {
+  const { synthesizePuddleRoughnessBuffers, computeEdgeSeamScore } = await import('./asphaltSystem');
+  const size = 128;
+  const buf = synthesizePuddleRoughnessBuffers(size);
+  assert.equal(buf.rgba.length, size * size * 4);
+  assert.equal(buf.basin.length, size * size);
+  assert.equal(buf.roughness.length, size * size);
+
+  let puddleCount = 0;
+  let dampCount = 0;
+  let dryCount = 0;
+  let puddleRoughSum = 0;
+  let dryRoughSum = 0;
+
+  for (let i = 0; i < size * size; i++) {
+    const r = buf.roughness[i];
+    assert.ok(Number.isFinite(r) && r >= 0.02 && r <= 0.98);
+    assert.equal(buf.rgba[i * 4 + 3], 255);
+    if (r < 0.09) {
+      puddleCount++;
+      puddleRoughSum += r;
+    } else if (r > 0.78) {
+      dryCount++;
+      dryRoughSum += r;
+    } else {
+      dampCount++;
+    }
+  }
+
+  assert.ok(puddleCount > size * size * 0.08, `Expected meaningful wet puddle area, got ${puddleCount}`);
+  assert.ok(dryCount > size * size * 0.2, `Expected substantial dry asphalt area, got ${dryCount}`);
+  assert.ok(dampCount > size * size * 0.04, `Expected damp halo border between puddles and dry tarmac, got ${dampCount}`);
+
+  const puddleMean = puddleRoughSum / puddleCount;
+  const dryMean = dryRoughSum / dryCount;
+  assert.ok(puddleMean < 0.07, `Puddles must be mirror-smooth (mean=${puddleMean.toFixed(3)})`);
+  assert.ok(dryMean > 0.82, `Dry asphalt must remain matte (mean=${dryMean.toFixed(3)})`);
+  assert.ok(dryMean - puddleMean > 0.75, 'Roughness map must produce crisp wet/dry separation');
+
+  const seamScore = computeEdgeSeamScore(buf.basin, size);
+  assert.ok(seamScore < 0.06, `Puddle basin map must wrap seamlessly, got seamScore=${seamScore.toFixed(4)}`);
+});
+
+test('computePuddleWeatherParams expands puddles monotonically across weather while keeping scalar roughness at 1.0', async () => {
+  const { computePuddleWeatherParams } = await import('./asphaltSystem');
+  const clear = computePuddleWeatherParams('clear');
+  const cloudy = computePuddleWeatherParams('cloudy');
+  const rain = computePuddleWeatherParams('rain');
+  const heavy = computePuddleWeatherParams('heavy_rain');
+
+  assert.equal(clear.roadRoughness, 1.0);
+  assert.equal(cloudy.roadRoughness, 1.0);
+  assert.equal(rain.roadRoughness, 1.0);
+  assert.equal(heavy.roadRoughness, 1.0);
+
+  assert.ok(clear.puddleCoverage > 0.2 && clear.puddleCoverage < cloudy.puddleCoverage);
+  assert.ok(cloudy.puddleCoverage < rain.puddleCoverage);
+  assert.ok(rain.puddleCoverage < heavy.puddleCoverage);
+  assert.ok(heavy.puddleCoverage <= 1.0);
+  assert.ok(clear.envMapIntensity < heavy.envMapIntensity);
+});

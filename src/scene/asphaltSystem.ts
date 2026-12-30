@@ -4,6 +4,10 @@ import {
   DEFAULT_ASPHALT_NOISE_CONFIG,
   GLSL_PROC_NOISE_LIB,
 } from './proceduralSurfaceNoise';
+import {
+  createDummyPlanarReflectionTexture,
+  type PlanarReflectionState,
+} from './planarRoadReflection';
 
 /**
  * Actual provided real asphalt texture reference assets in /public/assets/aistudio/.
@@ -29,6 +33,137 @@ export const ASPHALT_UV_SCALE = 1 / ASPHALT_TILE_METERS;
 export const ASPHALT_MACRO_SCALE_A = 0.0231; // ~43.3 m period (Utility_0024)
 export const ASPHALT_MACRO_SCALE_B = 0.0112; // ~89.3 m period, rotated 37° (Utility_0024)
 export const ASPHALT_WEAR_SCALE = 0.0518; // ~19.3 m period, rotated 23° (Mask_0027)
+export const ASPHALT_PUDDLE_SCALE_A = 0.032; // ~31.3 m primary drainage basins
+export const ASPHALT_PUDDLE_SCALE_B = 0.067; // ~14.9 m rotated secondary puddles
+
+export interface PuddleWeatherParams {
+  /** Puddle basin threshold coverage (0 = bone dry, 1 = flooded). */
+  puddleCoverage: number;
+  /** Keep scalar roughness = 1.0 so roughness map strictly controls dry vs puddle gloss. */
+  roadRoughness: number;
+  /** Base dielectric asphalt metalness. */
+  roadMetalness: number;
+  /** Environment reflection multiplier so glossy puddles shine vividly. */
+  envMapIntensity: number;
+}
+
+/**
+ * Pure helper mapping game weather mode to physically separated puddle coverage
+ * while keeping scalar roughness at 1.0 so the roughness map splits wet pools
+ * from rough matte dry asphalt.
+ */
+export function computePuddleWeatherParams(weather: string): PuddleWeatherParams {
+  if (weather === 'heavy_rain') {
+    return { puddleCoverage: 0.9, roadRoughness: 1.0, roadMetalness: 0.06, envMapIntensity: 1.75 };
+  }
+  if (weather === 'rain') {
+    return { puddleCoverage: 0.78, roadRoughness: 1.0, roadMetalness: 0.05, envMapIntensity: 1.55 };
+  }
+  if (weather === 'cloudy' || weather === 'fog') {
+    return { puddleCoverage: 0.6, roadRoughness: 1.0, roadMetalness: 0.04, envMapIntensity: 1.25 };
+  }
+  // Clear daylight: realistic residual street-wash / post-rain puddles split cleanly from matte dry tarmac
+  return { puddleCoverage: 0.46, roadRoughness: 1.0, roadMetalness: 0.04, envMapIntensity: 1.1 };
+}
+
+function periodicPuddleValueNoise(u: number, v: number, period: number, seed: number): number {
+  const x = u * period;
+  const y = v * period;
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+
+  const h = (cx: number, cy: number) => {
+    const px = ((cx % period) + period) % period;
+    const py = ((cy % period) + period) % period;
+    return hashPixel(px, py, seed);
+  };
+  const a = h(ix, iy);
+  const b = h(ix + 1, iy);
+  const c = h(ix, iy + 1);
+  const d = h(ix + 1, iy + 1);
+  return (a + (b - a) * sx) + ((c + (d - c) * sx) - (a + (b - a) * sx)) * sy;
+}
+
+function periodicPuddleFbm(u: number, v: number, basePeriod: number, octaves: number, seed: number): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let p = basePeriod;
+  for (let o = 0; o < octaves; o++) {
+    sum += periodicPuddleValueNoise(u, v, p, seed + o * 101) * amp;
+    norm += amp;
+    amp *= 0.5;
+    p *= 2;
+  }
+  return norm > 0 ? sum / norm : 0.5;
+}
+
+/**
+ * Pure helper: generates a seamless tileable puddle roughness map (RGBA Uint8Array).
+ * - R channel: continuous basin elevation [0..1] (0 = deepest puddle hollow, 1 = raised dry crown)
+ * - G channel: linear roughness map splitting matte dry asphalt (~0.88..0.96), damp rim (~0.42),
+ *              and mirror-flat wet puddle cores (~0.025..0.055) at reference coverage 0.46
+ * - B channel: high-frequency edge breakup noise for ragged realistic waterlines
+ */
+export function synthesizePuddleRoughnessBuffers(size = 256): {
+  size: number;
+  rgba: Uint8Array;
+  basin: Float32Array;
+  roughness: Float32Array;
+} {
+  const n = size * size;
+  const rgba = new Uint8Array(n * 4);
+  const basin = new Float32Array(n);
+  const roughness = new Float32Array(n);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const i = y * size + x;
+
+      // Domain warp so puddles form organic irregular drainage pools (never circular dots!)
+      const wu = (periodicPuddleFbm(u, v, 3, 2, 211) - 0.5) * 0.22;
+      const wv = (periodicPuddleFbm(u + 0.37, v + 0.59, 3, 2, 419) - 0.5) * 0.22;
+
+      const macroPool = periodicPuddleFbm(u + wu, v + wv, 3, 4, 607);
+      const midPool = periodicPuddleFbm(u - wv * 0.7, v + wu * 0.7, 6, 3, 829);
+      const edgeBreak = periodicPuddleFbm(u, v, 14, 2, 991);
+
+      // Contrast-stretch basin elevation cleanly across [0..1] so pools stay well-defined
+      const rawBasin = macroPool * 0.72 + midPool * 0.28;
+      const stretched = Math.max(0, Math.min(1, (rawBasin - 0.24) / 0.52));
+      basin[i] = stretched;
+
+      // Reference roughness byte at default post-rain water level (0.42)
+      const refLevel = 0.42;
+      const jitter = (edgeBreak - 0.5) * 0.09;
+      const dampT = Math.max(0, Math.min(1, 1 - (stretched + jitter - (refLevel + 0.01)) / 0.14));
+      const dampS = dampT * dampT * (3 - 2 * dampT);
+      const wetT = Math.max(0, Math.min(1, 1 - (stretched + jitter * 0.65 - (refLevel - 0.02)) / 0.048));
+      const wetS = wetT * wetT * (3 - 2 * wetT);
+
+      const dryR = 0.87 + (edgeBreak - 0.5) * 0.08;
+      const dampR = 0.44 + (edgeBreak - 0.5) * 0.08;
+      const wetR = 0.028 + edgeBreak * 0.022;
+      const rVal = (dryR * (1 - dampS) + dampR * dampS) * (1 - wetS) + wetR * wetS;
+      const clampedR = Math.max(0.02, Math.min(0.98, rVal));
+      roughness[i] = clampedR;
+
+      const idx = i * 4;
+      rgba[idx] = Math.round(stretched * 255);
+      rgba[idx + 1] = Math.round(clampedR * 255);
+      rgba[idx + 2] = Math.round(edgeBreak * 255);
+      rgba[idx + 3] = 255;
+    }
+  }
+
+  return { size, rgba, basin, roughness };
+}
 
 export interface AsphaltVariantOptions {
   /** Subtle tint warmth shift for road classes (1.0 = neutral base). */
@@ -69,11 +204,22 @@ export interface GlobalAsphaltSystem {
    */
   enhanceMaterial: (mat: THREE.MeshStandardMaterial, opts?: AsphaltVariantOptions) => void;
   /**
-   * Synchronizes wet/dry asphalt PBR response across every registered road material.
+   * Synchronizes wet/dry asphalt PBR response and dynamic puddle coverage
+   * across every registered road material.
    */
-  syncWetness: (roughness: number, metalness: number, envMapIntensity: number) => void;
+  syncWetness: (
+    roughness: number,
+    metalness: number,
+    envMapIntensity: number,
+    puddleCoverage?: number,
+    skyColor?: THREE.Color
+  ) => void;
+  /** Updates live real-time planar road reflection texture, projection matrix, and ripple state. */
+  setPlanarReflection: (state: PlanarReflectionState | null) => void;
   /** Returns all currently registered asphalt materials using this global system. */
   getMaterials: () => readonly THREE.MeshStandardMaterial[];
+  /** Returns the shared tileable puddle roughness DataTexture. */
+  readonly puddleRoughnessTex: THREE.Texture;
   dispose: () => void;
 }
 
@@ -82,10 +228,19 @@ interface PatchedMaterialEntry {
   uniforms: {
     uAsphaltMacroTex: { value: THREE.Texture };
     uAsphaltWearTex: { value: THREE.Texture };
+    uPuddleRoughMap: { value: THREE.Texture };
     uMacroStrength: { value: number };
     uWearStrength: { value: number };
     uRoughVar: { value: number };
     uTintStrength: { value: number };
+    uPuddleCoverage: { value: number };
+    uPuddleSkyColor: { value: THREE.Color };
+    uPlanarReflTex: { value: THREE.Texture };
+    uPlanarReflMatrix: { value: THREE.Matrix4 };
+    uPlanarReflStrength: { value: number };
+    uPlanarReflPlaneY: { value: number };
+    uPlanarReflRippleAmp: { value: number };
+    uPlanarReflTime: { value: number };
   };
 }
 
@@ -467,6 +622,22 @@ export function createGlobalAsphaltSystem(
   let activeMacroTex: THREE.Texture = own(makeNeutralGrayDataTex(anisotropy, 128));
   let activeWearTex: THREE.Texture = own(makeNeutralGrayDataTex(anisotropy, 128));
 
+  // Seamless puddle roughness map shared across every road, alley, bridge, and parking lot
+  const puddleBuf = synthesizePuddleRoughnessBuffers(256);
+  const puddleTex = new THREE.DataTexture(puddleBuf.rgba, puddleBuf.size, puddleBuf.size, THREE.RGBAFormat);
+  configureAsphaltTexture(puddleTex, anisotropy, false);
+  const puddleRoughnessTex: THREE.Texture = own(puddleTex);
+
+  let currentPuddleCoverage = computePuddleWeatherParams('clear').puddleCoverage;
+  const currentSkyColor = new THREE.Color(0x92b6da);
+  const dummyPlanarTex = own(createDummyPlanarReflectionTexture());
+  let currentPlanarTex: THREE.Texture = dummyPlanarTex;
+  const currentPlanarMatrix = new THREE.Matrix4();
+  let currentPlanarStrength = 0;
+  let currentPlanarPlaneY = 0;
+  let currentPlanarRippleAmp = 0.0016;
+  let currentPlanarTime = 0;
+
   let disposed = false;
   let loadedReal = false;
   const entries: PatchedMaterialEntry[] = [];
@@ -484,19 +655,34 @@ export function createGlobalAsphaltSystem(
     mat.map = activeMap;
     mat.normalMap = activeNormalMap;
     mat.roughnessMap = activeRoughnessMap;
+    mat.roughness = 1.0;
 
     const uniforms = {
       uAsphaltMacroTex: { value: activeMacroTex },
       uAsphaltWearTex: { value: activeWearTex },
+      uPuddleRoughMap: { value: puddleRoughnessTex },
       uMacroStrength: { value: macroStrength },
       uWearStrength: { value: wearStrength },
       uRoughVar: { value: roughnessVar },
       uTintStrength: { value: tintStrength },
+      uPuddleCoverage: { value: currentPuddleCoverage },
+      uPuddleSkyColor: { value: currentSkyColor.clone() },
+      uPlanarReflTex: { value: currentPlanarTex },
+      uPlanarReflMatrix: { value: currentPlanarMatrix.clone() },
+      uPlanarReflStrength: { value: currentPlanarStrength },
+      uPlanarReflPlaneY: { value: currentPlanarPlaneY },
+      uPlanarReflRippleAmp: { value: currentPlanarRippleAmp },
+      uPlanarReflTime: { value: currentPlanarTime },
     };
 
     const prevOnBeforeCompile = mat.onBeforeCompile;
+    const prevCacheKey = mat.customProgramCacheKey;
+    const hasCustomKey = prevCacheKey && prevCacheKey !== THREE.Material.prototype.customProgramCacheKey;
     const noiseCfg = DEFAULT_ASPHALT_NOISE_CONFIG;
-    mat.customProgramCacheKey = () => `global-asphalt-v2-${variantId}`;
+    mat.customProgramCacheKey = function () {
+      const prevKey = hasCustomKey ? prevCacheKey.call(mat) : '';
+      return `${prevKey ? prevKey + '-' : ''}global-asphalt-v4-planar-${variantId}`;
+    };
     mat.onBeforeCompile = (shader, renderer) => {
       if (prevOnBeforeCompile) prevOnBeforeCompile.call(mat, shader, renderer);
 
@@ -508,7 +694,8 @@ export function createGlobalAsphaltSystem(
           `#include <common>
 varying vec3 vAsphaltWorldPos;
 varying vec3 vAsphaltRightView;
-varying vec3 vAsphaltFwdView;`
+varying vec3 vAsphaltFwdView;
+varying vec3 vAsphaltUpView;`
         )
         .replace(
           '#include <worldpos_vertex>',
@@ -523,7 +710,8 @@ vec4 _asphaltWp = vec4( transformed, 1.0 );
 _asphaltWp = modelMatrix * _asphaltWp;
 vAsphaltWorldPos = _asphaltWp.xyz;
 vAsphaltRightView = normalize( mat3( viewMatrix ) * vec3( 1.0, 0.0, 0.0 ) );
-vAsphaltFwdView = normalize( mat3( viewMatrix ) * vec3( 0.0, 0.0, 1.0 ) );`
+vAsphaltFwdView = normalize( mat3( viewMatrix ) * vec3( 0.0, 0.0, 1.0 ) );
+vAsphaltUpView = normalize( mat3( viewMatrix ) * vec3( 0.0, 1.0, 0.0 ) );`
         );
 
       shader.fragmentShader = shader.fragmentShader
@@ -532,13 +720,23 @@ vAsphaltFwdView = normalize( mat3( viewMatrix ) * vec3( 0.0, 0.0, 1.0 ) );`
           `#include <common>
 uniform sampler2D uAsphaltMacroTex;
 uniform sampler2D uAsphaltWearTex;
+uniform sampler2D uPuddleRoughMap;
 uniform float uMacroStrength;
 uniform float uWearStrength;
 uniform float uRoughVar;
 uniform float uTintStrength;
+uniform float uPuddleCoverage;
+uniform vec3 uPuddleSkyColor;
+uniform sampler2D uPlanarReflTex;
+uniform mat4 uPlanarReflMatrix;
+uniform float uPlanarReflStrength;
+uniform float uPlanarReflPlaneY;
+uniform float uPlanarReflRippleAmp;
+uniform float uPlanarReflTime;
 varying vec3 vAsphaltWorldPos;
 varying vec3 vAsphaltRightView;
 varying vec3 vAsphaltFwdView;
+varying vec3 vAsphaltUpView;
 
 vec2 asphaltRot2D( vec2 p, float c, float s ) {
   return vec2( p.x * c - p.y * s, p.x * s + p.y * c );
@@ -550,6 +748,22 @@ float asphaltProcHeight( vec2 wp, float fineFade, float midFade ) {
   float agg = procValueNoise2( wp * 1.9 + vec2( 11.7, -7.3 ) ) - 0.5;
   float patchN = procFbm2Low( wp * 0.21 + vec2( -3.1, 8.4 ) ) - 0.5;
   return ( fineGrit * 0.45 + agg * 0.55 ) * fineFade + patchN * 0.35 * midFade;
+}
+
+// Samples the puddle roughness map at two non-harmonic rotated world scales
+// returning vec3(puddleMask, dampMask, roughnessMapSample)
+vec3 sampleAsphaltPuddleState( vec2 awp ) {
+  vec2 pUvA = awp * ${ASPHALT_PUDDLE_SCALE_A.toFixed(4)};
+  vec2 pUvB = asphaltRot2D( awp, 0.8572, 0.5150 ) * ${ASPHALT_PUDDLE_SCALE_B.toFixed(4)} + vec2( 0.41, 0.27 );
+  vec3 sA = texture2D( uPuddleRoughMap, pUvA ).rgb;
+  vec3 sB = texture2D( uPuddleRoughMap, pUvB ).rgb;
+  float basin = clamp( ( ( sA.r * 0.64 + sB.r * 0.36 ) - 0.5 ) * 1.32 + 0.5, 0.0, 1.0 );
+  float edgeBreak = ( sB.b - 0.5 ) * 0.12;
+  float waterLevel = mix( 0.20, 0.72, clamp( uPuddleCoverage, 0.0, 1.0 ) );
+  float dampMask = 1.0 - smoothstep( waterLevel + 0.012, waterLevel + 0.145, basin + edgeBreak );
+  float puddleMask = 1.0 - smoothstep( waterLevel - 0.026, waterLevel + 0.024, basin + edgeBreak * 0.62 );
+  float roughMapG = sA.g * 0.62 + sB.g * 0.38;
+  return vec3( puddleMask, dampMask, roughMapG );
 }`
         )
         .replace(
@@ -559,6 +773,9 @@ vec2 _awp = vAsphaltWorldPos.xz;
 float _camDist = length( vViewPosition );
 float _detailFade = 1.0 - smoothstep( 140.0, 520.0, _camDist );
 float _fineFade = 1.0 - smoothstep( 28.0, 95.0, _camDist );
+vec3 _puddleState = sampleAsphaltPuddleState( _awp );
+float _pWet = _puddleState.x;
+float _pDamp = _puddleState.y;
 
 // Macro paving-batch mottling from Utility_0024 at two non-harmonic rotated world scales
 vec2 _uvMacroA = _awp * ${ASPHALT_MACRO_SCALE_A.toFixed(4)};
@@ -585,7 +802,12 @@ float _toneMod = clamp( 1.0 + _macroSignal * 0.22 + _wearSignal * 0.18 + _pTone,
 // Ultra-subtle mineral warmth drift between paving batches (never artificial hues)
 float _warmMix = _macroB * 0.035 * uTintStrength + ( _pPatch * 0.6 + _pMacro * 0.4 ) * ${noiseCfg.tintStrength.toFixed(4)} * uTintStrength;
 vec3 _mineralDrift = vec3( 1.0 + _warmMix, 1.0 + _warmMix * 0.34, 1.0 - _warmMix * 0.88 );
-diffuseColor.rgb *= _toneMod * _mineralDrift;`
+diffuseColor.rgb *= _toneMod * _mineralDrift;
+
+// Physical wet-stone darkening: damp rim traps light; standing puddles turn rich deep slate-charcoal
+float _wetDarken = mix( 1.0, 0.60, _pDamp );
+_wetDarken = mix( _wetDarken, 0.38, _pWet );
+diffuseColor.rgb *= _wetDarken;`
         )
         .replace(
           '#include <normal_fragment_maps>',
@@ -600,9 +822,13 @@ diffuseColor.rgb *= _toneMod * _mineralDrift;`
     float _ah0 = asphaltProcHeight( _anwp, _anFine, _anMid );
     float _ahx = asphaltProcHeight( _anwp + vec2( _anEps, 0.0 ), _anFine, _anMid );
     float _ahz = asphaltProcHeight( _anwp + vec2( 0.0, _anEps ), _anFine, _anMid );
-    float _agx = ( _ahx - _ah0 ) / _anEps * ${noiseCfg.bumpStrength.toFixed(4)};
-    float _agz = ( _ahz - _ah0 ) / _anEps * ${noiseCfg.bumpStrength.toFixed(4)};
-    normal = normalize( normal - vAsphaltRightView * clamp( _agx, -0.5, 0.5 ) - vAsphaltFwdView * clamp( _agz, -0.5, 0.5 ) );
+    float _agx = ( _ahx - _ah0 ) / _anEps * ${(noiseCfg.bumpStrength * 0.26).toFixed(4)};
+    float _agz = ( _ahz - _ah0 ) / _anEps * ${(noiseCfg.bumpStrength * 0.26).toFixed(4)};
+    normal = normalize( normal - vAsphaltRightView * clamp( _agx, -0.11, 0.11 ) - vAsphaltFwdView * clamp( _agz, -0.11, 0.11 ) );
+  }
+  // Standing puddles self-level dead flat so sky & specular reflections stay glassy vs rough dry tarmac
+  if ( _pWet > 0.005 ) {
+    normal = normalize( mix( normal, vAsphaltUpView, _pWet * 0.97 ) );
   }
 }`
         )
@@ -615,7 +841,78 @@ vec2 _rUvMacro = _rwp * ${ASPHALT_MACRO_SCALE_A.toFixed(4)};
 float _rWear = ( texture2D( uAsphaltWearTex, _rUvWear ).r - 0.5 );
 float _rMacro = ( texture2D( uAsphaltMacroTex, _rUvMacro ).r - 0.5 );
 float _rProc = ( procValueNoise2( _rwp * 5.6 ) - 0.5 ) * 0.45 + ( procValueNoise2( _rwp * 1.9 + vec2( 11.7, -7.3 ) ) - 0.5 ) * 0.35 + ( procFbm2Low( _rwp * 0.21 + vec2( -3.1, 8.4 ) ) - 0.5 ) * 0.20;
-roughnessFactor = clamp( roughnessFactor * ( 1.0 - ( _rWear * 0.72 + _rMacro * 0.28 ) * uRoughVar - _rProc * ${noiseCfg.roughnessVar.toFixed(4)} ), 0.08, 0.99 );`
+float _dryRough = clamp( roughnessFactor * ( 1.0 - ( _rWear * 0.72 + _rMacro * 0.28 ) * uRoughVar - _rProc * ${noiseCfg.roughnessVar.toFixed(4)} ), 0.74, 0.99 );
+float _dampRough = mix( 0.54, 0.34, _pDamp );
+float _puddleRough = clamp( mix( 0.022, 0.054, _puddleState.z ), 0.02, 0.065 );
+roughnessFactor = mix( _dryRough, _dampRough, _pDamp );
+roughnessFactor = mix( roughnessFactor, _puddleRough, _pWet );`
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          `{
+  // Physical Schlick Fresnel sky + real-time planar mirror reflection inside wet puddles
+  float _pSpecMask = max( _pWet, _pDamp * 0.16 );
+  if ( _pSpecMask > 0.005 ) {
+    vec3 _pViewDir = normalize( vViewPosition );
+    float _pCamDist = length( vViewPosition );
+    float _pNdotV = clamp( dot( normal, _pViewDir ), 0.0, 1.0 );
+    float _pFresnel = 0.04 + 0.96 * pow( 1.0 - _pNdotV, 4.1 );
+    float _pDistFade = 1.0 - 0.32 * smoothstep( 70.0, 200.0, _pCamDist );
+    float _pLuma = dot( outgoingLight, vec3( 0.299, 0.587, 0.114 ) );
+    // Soften shadow gating inside puddles so car mirrors stay vivid right behind tires & bumper
+    float _pSkyShadowGate = mix( 0.26, 1.0, smoothstep( 0.012, 0.12, _pLuma ) );
+    float _pSkyReflAmt = clamp( mix( 0.04, 0.36, _pFresnel ) * _pSpecMask * _pDistFade * _pSkyShadowGate, 0.0, 0.38 );
+    vec3 _pReflColor = uPuddleSkyColor * ( 0.44 + 0.30 * _pFresnel );
+
+    float _pBlendAmt = _pSkyReflAmt;
+    if ( uPlanarReflStrength > 0.005 ) {
+      vec4 _pClip = uPlanarReflMatrix * vec4( vAsphaltWorldPos, 1.0 );
+      if ( _pClip.w > 0.05 ) {
+        vec2 _pUv = _pClip.xy / _pClip.w;
+        // Subtle living micro-ripples on water surface (calm in clear weather, livelier in rain)
+        vec2 _pWp = vAsphaltWorldPos.xz;
+        float _pWaveA = procValueNoise2( _pWp * 2.4 + vec2( uPlanarReflTime * 0.42, -uPlanarReflTime * 0.31 ) ) - 0.5;
+        float _pWaveB = procValueNoise2( _pWp * 5.2 + vec2( -uPlanarReflTime * 0.55, uPlanarReflTime * 0.48 ) ) - 0.5;
+        vec2 _pRipple = vec2( _pWaveA * 0.65 + _pWaveB * 0.35, _pWaveB * 0.65 - _pWaveA * 0.35 ) * uPlanarReflRippleAmp;
+        vec2 _pUvSample = clamp( _pUv + _pRipple * ( 0.55 + 0.45 * _pWet ), vec2( 0.003 ), vec2( 0.997 ) );
+
+        vec3 _pPlanarCol = texture2D( uPlanarReflTex, _pUvSample ).rgb;
+        // Gently soften damp rims while keeping standing puddle cores razor-sharp
+        if ( _pWet < 0.85 ) {
+          float _bOff = 0.0038 * ( 1.0 - _pWet );
+          vec3 _pBlur = (
+            texture2D( uPlanarReflTex, clamp( _pUvSample + vec2( _bOff, 0.0 ), vec2( 0.003 ), vec2( 0.997 ) ) ).rgb +
+            texture2D( uPlanarReflTex, clamp( _pUvSample - vec2( _bOff, 0.0 ), vec2( 0.003 ), vec2( 0.997 ) ) ).rgb +
+            texture2D( uPlanarReflTex, clamp( _pUvSample + vec2( 0.0, _bOff ), vec2( 0.003 ), vec2( 0.997 ) ) ).rgb +
+            texture2D( uPlanarReflTex, clamp( _pUvSample - vec2( 0.0, _bOff ), vec2( 0.003 ), vec2( 0.997 ) ) ).rgb
+          ) * 0.25;
+          _pPlanarCol = mix( _pBlur, _pPlanarCol, _pWet );
+        }
+        // Subtle wet-bitumen reflectance tint keeps puddles deep & grounded instead of liquid mercury
+        _pPlanarCol *= mix( 0.82, 0.98, _pFresnel );
+
+        float _pEdgeX = smoothstep( 0.0, 0.055, min( _pUv.x, 1.0 - _pUv.x ) );
+        float _pEdgeY = smoothstep( 0.0, 0.085, min( _pUv.y, 1.0 - _pUv.y ) );
+        float _pEdge = _pEdgeX * _pEdgeY;
+        float _pElevFade = 1.0 - smoothstep( 0.65, 2.2, abs( vAsphaltWorldPos.y - uPlanarReflPlaneY ) );
+        float _pPlanarValid = _pEdge * _pElevFade * _pDistFade * uPlanarReflStrength;
+        float _pShadowGate = mix( 0.72, 1.0, smoothstep( 0.008, 0.085, _pLuma ) );
+
+        // Physically grounded Fresnel: translucent dark wet tarmac steeply, vivid mirror at grazing angles
+        float _pCoreAmt = mix( 0.26, 0.76, _pFresnel ) * _pWet;
+        float _pRimAmt = 0.12 * _pDamp * ( 1.0 - _pWet ) * _pFresnel;
+        float _pPlanarAmt = clamp( ( _pCoreAmt + _pRimAmt ) * _pPlanarValid * _pShadowGate, 0.0, 0.78 );
+
+        // Fade cleanly to base tarmac near screen borders (no bright sky band at bottom edge)
+        float _pSkyFade = _pElevFade * _pDistFade * ( 0.15 + 0.85 * _pEdge );
+        _pReflColor = mix( _pReflColor, _pPlanarCol, clamp( _pPlanarValid * 1.15, 0.0, 1.0 ) );
+        _pBlendAmt = max( _pSkyReflAmt * ( 1.0 - uPlanarReflStrength * 0.78 ) * _pSkyFade, _pPlanarAmt );
+      }
+    }
+    outgoingLight = mix( outgoingLight, _pReflColor, _pBlendAmt );
+  }
+}
+#include <opaque_fragment>`
         );
     };
     mat.needsUpdate = true;
@@ -623,11 +920,50 @@ roughnessFactor = clamp( roughnessFactor * ( 1.0 - ( _rWear * 0.72 + _rMacro * 0
     entries.push({ mat, uniforms });
   };
 
-  const syncWetness = (roughness: number, metalness: number, envMapIntensity: number) => {
-    for (const { mat } of entries) {
+  const syncWetness = (
+    roughness: number,
+    metalness: number,
+    envMapIntensity: number,
+    puddleCoverage?: number,
+    skyColor?: THREE.Color
+  ) => {
+    if (typeof puddleCoverage === 'number' && Number.isFinite(puddleCoverage)) {
+      currentPuddleCoverage = Math.max(0, Math.min(1, puddleCoverage));
+    }
+    if (skyColor) {
+      currentSkyColor.copy(skyColor);
+    }
+    for (const { mat, uniforms } of entries) {
       mat.roughness = roughness;
       mat.metalness = metalness;
       mat.envMapIntensity = envMapIntensity;
+      uniforms.uPuddleCoverage.value = currentPuddleCoverage;
+      uniforms.uPuddleSkyColor.value.copy(currentSkyColor);
+    }
+  };
+
+  const setPlanarReflection = (state: PlanarReflectionState | null) => {
+    if (!state) {
+      currentPlanarStrength = 0;
+      for (const { uniforms } of entries) {
+        uniforms.uPlanarReflStrength.value = 0;
+      }
+      return;
+    }
+    currentPlanarTex = state.texture;
+    currentPlanarMatrix.copy(state.textureMatrix);
+    currentPlanarStrength = state.strength;
+    currentPlanarPlaneY = state.planeY;
+    currentPlanarRippleAmp = state.rippleAmp;
+    currentPlanarTime = state.time;
+
+    for (const { uniforms } of entries) {
+      uniforms.uPlanarReflTex.value = state.texture;
+      uniforms.uPlanarReflMatrix.value.copy(state.textureMatrix);
+      uniforms.uPlanarReflStrength.value = state.strength;
+      uniforms.uPlanarReflPlaneY.value = state.planeY;
+      uniforms.uPlanarReflRippleAmp.value = state.rippleAmp;
+      uniforms.uPlanarReflTime.value = state.time;
     }
   };
 
@@ -695,10 +1031,14 @@ roughnessFactor = clamp( roughnessFactor * ( 1.0 - ( _rWear * 0.72 + _rMacro * 0
     get wearTex() {
       return activeWearTex;
     },
+    get puddleRoughnessTex() {
+      return puddleRoughnessTex;
+    },
     ready,
     isRealTexturesLoaded: () => loadedReal,
     enhanceMaterial,
     syncWetness,
+    setPlanarReflection,
     getMaterials: () => entries.map((e) => e.mat),
     dispose: () => {
       disposed = true;

@@ -14,6 +14,7 @@ import {
   createTireMaterial,
   type RimStyle,
 } from './automotiveDetail';
+import { applyCarClearCoat } from './carPaintClearCoat';
 import type { TrafficTemplate, VehicleRig } from './vehicleLoader';
 
 interface ProChassisLayout {
@@ -855,11 +856,20 @@ export function buildProPlayerVehicleRig(
 
   const spec = VEHICLE_SPECS[id];
   const aoShadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(spec.halfWidth * 2.55, spec.halfLength * 2.24),
-    new THREE.MeshBasicMaterial({ map: contactShadowTex, transparent: true, opacity: 0.78, depthWrite: false })
+    new THREE.PlaneGeometry(spec.halfWidth * 2.75, spec.halfLength * 2.34),
+    new THREE.MeshBasicMaterial({
+      map: contactShadowTex,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    })
   );
   aoShadow.rotation.x = -Math.PI / 2;
-  aoShadow.position.set(0, 0.015, 0);
+  aoShadow.position.set(0, 0.022, 0);
+  aoShadow.renderOrder = 2;
   root.add(aoShadow);
 
   let headlightsOn = false;
@@ -923,9 +933,7 @@ export function buildProPlayerVehicleRig(
     },
     applyCustomization: (cust) => {
       paintMat.color.set(cust.paintColor);
-      paintMat.metalness = THREE.MathUtils.clamp(cust.metalness, 0.2, 0.92);
-      paintMat.roughness = THREE.MathUtils.clamp(cust.roughness, 0.1, 0.72);
-      paintMat.clearcoat = cust.clearcoat;
+      applyCarClearCoat(paintMat, cust, isSoftwareGl, 100);
       rimMat.color.set(cust.rimColor);
     },
     dispose: () => {

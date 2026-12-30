@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import {
+  attachArchitecturalCornerAO,
+  createCornerGradientAOMaterial,
+} from './ambientOcclusion';
+import {
   createCourtyardTileTextures,
   createFoamSheetTexture,
   createHouseWallTextures,
@@ -32,24 +36,30 @@ export function buildCourtyard(anisotropy: number): CourtyardEnvironmentRig {
   });
 
   const houseTextures = createHouseWallTextures(anisotropy);
-  const houseWallMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: houseTextures.map,
-    normalMap: houseTextures.normalMap,
-    normalScale: new THREE.Vector2(0.75, 0.75),
-    roughness: 0.85,
-    metalness: 0.02,
-  });
+  const houseWallMat = attachArchitecturalCornerAO(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: houseTextures.map,
+      normalMap: houseTextures.normalMap,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughness: 0.85,
+      metalness: 0.02,
+    }),
+    { minAo: 0.56, baseFadeUv: 0.24, topCreaseStrength: 0.12, edgeCreaseStrength: 0.08, variantId: 'cy-house' }
+  );
 
   const stuccoTextures = createStuccoWallTextures(anisotropy);
-  const stuccoWallMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: stuccoTextures.map,
-    normalMap: stuccoTextures.normalMap,
-    normalScale: new THREE.Vector2(0.95, 0.95),
-    roughness: 0.92,
-    metalness: 0.0,
-  });
+  const stuccoWallMat = attachArchitecturalCornerAO(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: stuccoTextures.map,
+      normalMap: stuccoTextures.normalMap,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      roughness: 0.92,
+      metalness: 0.0,
+    }),
+    { minAo: 0.58, baseFadeUv: 0.28, edgeCreaseStrength: 0.08, variantId: 'cy-stucco' }
+  );
 
   const whiteMetalMat = new THREE.MeshStandardMaterial({
     color: 0xdcdfe3,
@@ -94,15 +104,8 @@ export function buildCourtyard(anisotropy: number): CourtyardEnvironmentRig {
     roughness: 0.9,
   });
 
-  const aoStripMat = new THREE.MeshBasicMaterial({
-    color: 0x181614,
-    transparent: true,
-    opacity: 0.24,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
-  });
+  const aoStripMat = createCornerGradientAOMaterial(0.58, anisotropy);
+  const cornerVertAoMat = createCornerGradientAOMaterial(0.46, anisotropy);
 
   const addBox = (
     parent: THREE.Object3D,
@@ -239,19 +242,43 @@ export function buildCourtyard(anisotropy: number): CourtyardEnvironmentRig {
   addWallLantern(-2.35, 2.38, -7.28, 1);
   addWallLantern(2.35, 2.38, -7.28, 1);
 
-  // Ground-wall ambient occlusion strips so walls sit naturally into tiles
-  const addAoStrip = (w: number, d: number, x: number, z: number) => {
-    const ao = new THREE.Mesh(new THREE.PlaneGeometry(w, d), aoStripMat);
+  // Soft feathered floor-wall & vertical 90-degree corner ambient occlusion strips
+  const addAoEdge = (len: number, depth: number, x: number, z: number, rotZ: number) => {
+    const ao = new THREE.Mesh(new THREE.PlaneGeometry(len, depth), aoStripMat);
     ao.rotation.x = -Math.PI / 2;
-    ao.position.set(x, 0.02, z);
+    ao.rotation.z = rotZ;
+    // Offset plane so v=0 (darkest edge) sits flush against the wall base and v=1 feathers inward
+    ao.position.set(x, 0.021, z);
+    ao.renderOrder = 2;
     root.add(ao);
   };
-  addAoStrip(11.4, 0.36, 0, 7.36); // House plinth base
-  addAoStrip(0.36, 15.2, 5.42, 0); // +X wall base
-  addAoStrip(0.36, 15.2, -5.42, 0); // -X wall base
-  addAoStrip(11.4, 0.34, 0, -7.28); // -Z gate wall base
-  addAoStrip(3.35, 0.30, 3.9, -4.15); // Planter curb front edge
-  addAoStrip(0.30, 3.4, 2.28, -5.85); // Planter curb side edge
+  addAoEdge(11.2, 0.62, 0, 7.16, 0); // House plinth base (dark at +Z)
+  addAoEdge(15.0, 0.62, 5.19, 0, Math.PI / 2); // +X wall base (dark at +X)
+  addAoEdge(15.0, 0.62, -5.19, 0, -Math.PI / 2); // -X wall base (dark at -X)
+  addAoEdge(11.2, 0.56, 0, -7.02, Math.PI); // -Z gate wall base (dark at -Z)
+  addAoEdge(3.4, 0.45, 3.9, -4.02, Math.PI); // Planter curb front edge (dark at -Z)
+  addAoEdge(3.4, 0.45, 2.15, -5.85, Math.PI / 2); // Planter curb side edge (dark at +X)
+
+  // Vertical concave 90-degree room-corner AO creases along all 4 interior courtyard corners
+  const addVertCornerAo = (x: number, z: number, h: number, rotY: number) => {
+    const g = new THREE.PlaneGeometry(h, 0.48);
+    g.rotateZ(-Math.PI / 2); // Maps v=0 (dark) at +X -> v=1 feathering toward -X
+    const m = new THREE.Mesh(g, cornerVertAoMat);
+    m.rotation.y = rotY;
+    m.position.set(x, h * 0.5 + 0.02, z);
+    m.renderOrder = 2;
+    root.add(m);
+  };
+  for (const sx of [-1, 1]) {
+    // Along +Z house wall (dark at sx * 5.5)
+    addVertCornerAo(sx * 5.26, 7.42, 6.1, sx > 0 ? 0 : Math.PI);
+    // Along ±X side walls meeting +Z house wall (dark at +Z)
+    addVertCornerAo(sx * 5.45, 7.21, 6.1, -Math.PI / 2);
+    // Along -Z gate wall (dark at sx * 5.5)
+    addVertCornerAo(sx * 5.26, -7.24, 3.2, sx > 0 ? 0 : Math.PI);
+    // Along ±X side walls meeting -Z gate wall (dark at -Z)
+    addVertCornerAo(sx * 5.45, -7.02, 3.2, Math.PI / 2);
+  }
 
   // House Barred Windows (Photos 1 & 3)
   const indoorPotMat = new THREE.MeshStandardMaterial({ color: 0x7c462e, roughness: 0.85 });

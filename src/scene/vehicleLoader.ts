@@ -23,6 +23,7 @@ import {
 } from './automotiveDetail';
 import { buildPeugeot405 } from './buildPeugeot405';
 import { buildProPlayerVehicleRig, buildProTrafficTemplate } from './buildProVehicles';
+import { applyCarClearCoat } from './carPaintClearCoat';
 import { createContactShadowTexture } from './proceduralTextures';
 
 export interface VehicleRig {
@@ -582,9 +583,10 @@ export async function preloadEssentialVehicleAssets(
       {
         paintColor,
         rimColor: '#cbd5e1',
-        clearcoat: 0.45,
-        metalness: 0.36,
-        roughness: 0.34,
+        clearcoat: 0.96,
+        metalness: 0.48,
+        roughness: 0.24,
+        finishStyle: 'metallic',
       },
       { isTaxi, isPolice, omitInterior: true }
     );
@@ -607,9 +609,10 @@ export async function preloadEssentialVehicleAssets(
     const rig = buildRealGlbVehicleRig(gltf, config, assets.contactShadowTex, anisotropy, true, {
       paintColor,
       rimColor: '#cbd5e1',
-      clearcoat: 0.5,
-      metalness: 0.38,
-      roughness: 0.3,
+      clearcoat: 0.98,
+      metalness: 0.50,
+      roughness: 0.22,
+      finishStyle: 'metallic',
     });
     const wheels: THREE.Object3D[] = [];
     rig.root.traverse((o) => {
@@ -967,7 +970,7 @@ function buildFleetGlbVehicleRig(
   bodyTiltGroup.updateMatrixWorld(true);
   root.updateMatrixWorld(true);
 
-  const bodyPaintedMats: THREE.MeshPhysicalMaterial[] = [];
+  const bodyPaintedMats: Array<THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial> = [];
   const rimMats: THREE.MeshStandardMaterial[] = [];
   const bodyVertexGeos: { geo: THREE.BufferGeometry; origColors: Float32Array }[] = [];
   const wheelVertexGeos: { geo: THREE.BufferGeometry; origColors: Float32Array }[] = [];
@@ -994,17 +997,18 @@ function buildFleetGlbVehicleRig(
         cloned.metalness = isWheel ? 0.35 : Math.min(0.45, customization.metalness * 0.45);
         cloned.envMapIntensity = 0.65;
         mat = cloned;
-        if (!isWheel) bodyPaintedMats.push(cloned as THREE.MeshPhysicalMaterial);
+        if (!isWheel) bodyPaintedMats.push(cloned);
       } else {
         const phys = new THREE.MeshPhysicalMaterial({
           color: 0xffffff,
           vertexColors: true,
-          roughness: isWheel ? 0.46 : THREE.MathUtils.clamp(customization.roughness, 0.14, 0.72),
-          metalness: isWheel ? 0.38 : THREE.MathUtils.clamp(customization.metalness, 0.12, 0.56),
-          clearcoat: isWheel || isSoftwareGl ? 0 : THREE.MathUtils.clamp(customization.clearcoat, 0, 1) * 0.7,
-          clearcoatRoughness: 0.1,
+          roughness: isWheel ? 0.46 : 0.25,
+          metalness: isWheel ? 0.38 : 0.5,
           envMapIntensity: 0.68,
         });
+        if (!isWheel) {
+          applyCarClearCoat(phys, customization, isSoftwareGl, 100);
+        }
         mat = phys;
         if (isWheel) rimMats.push(phys);
         else bodyPaintedMats.push(phys);
@@ -1258,13 +1262,22 @@ function buildFleetGlbVehicleRig(
   const doorFlNode = findNodeByNames(['door-fl', 'door-l']);
   const doorBaseRotY = doorFlNode ? doorFlNode.rotation.y : 0;
 
-  // Ground contact shadow
+  // Ground contact AO (chassis cavity + 4-tire contact patches)
   const aoShadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(spec.halfWidth * 2.65, spec.halfLength * 2.24),
-    new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, opacity: 0.78, depthWrite: false })
+    new THREE.PlaneGeometry(spec.halfWidth * 2.75, spec.halfLength * 2.34),
+    new THREE.MeshBasicMaterial({
+      map: shadowTex,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    })
   );
   aoShadow.rotation.x = -Math.PI / 2;
-  aoShadow.position.set(0, 0.015, 0);
+  aoShadow.position.set(0, 0.022, 0);
+  aoShadow.renderOrder = 2;
   root.add(aoShadow);
 
   let headlightsOn = false;
@@ -1285,6 +1298,7 @@ function buildFleetGlbVehicleRig(
   };
 
   const applyCustFn = (cust: VehicleCustomization) => {
+    customization = cust;
     const isDefaultPaint = cust.paintColor.toLowerCase() === spec.defaultPaint.toLowerCase();
     for (const entry of bodyVertexGeos) {
       recolorVertexColorBuffer(entry.geo, entry.origColors, isDefaultPaint ? null : cust.paintColor, 'body');
@@ -1294,10 +1308,11 @@ function buildFleetGlbVehicleRig(
       recolorVertexColorBuffer(entry.geo, entry.origColors, isDefaultRim ? null : cust.rimColor, 'rim');
     }
     for (const bm of bodyPaintedMats) {
-      bm.metalness = THREE.MathUtils.clamp(cust.metalness, 0.12, 0.56);
-      bm.roughness = THREE.MathUtils.clamp(cust.roughness, 0.12, 0.72);
-      if ('clearcoat' in bm) {
-        bm.clearcoat = isSoftwareGl ? 0 : THREE.MathUtils.clamp(cust.clearcoat, 0, 1) * 0.7;
+      if (bm instanceof THREE.MeshPhysicalMaterial) {
+        applyCarClearCoat(bm, cust, isSoftwareGl, 100);
+      } else {
+        bm.metalness = THREE.MathUtils.clamp(cust.metalness, 0.12, 0.56);
+        bm.roughness = THREE.MathUtils.clamp(cust.roughness, 0.12, 0.72);
       }
     }
     const rimMetal = cust.rimStyle === 'deep' ? 0.55 : cust.rimStyle === 'gold' ? 0.85 : 0.72;
@@ -1367,7 +1382,11 @@ function buildFleetGlbVehicleRig(
       damageTiltRoll = parts.chassisSkew * 0.045;
       const roughnessBump = Math.max(0, (100 - health) / 100) * 0.28;
       for (const bm of bodyPaintedMats) {
-        bm.roughness = THREE.MathUtils.clamp(customization.roughness + roughnessBump, 0.14, 0.88);
+        if (bm instanceof THREE.MeshPhysicalMaterial) {
+          applyCarClearCoat(bm, customization, isSoftwareGl, health);
+        } else {
+          bm.roughness = THREE.MathUtils.clamp(customization.roughness + roughnessBump, 0.14, 0.88);
+        }
       }
       syncLights();
     },
@@ -1510,7 +1529,7 @@ function buildRealGlbVehicleRig(
     }
     if ('envMapIntensity' in mat) {
       const mStd = mat as THREE.MeshStandardMaterial;
-      mStd.envMapIntensity = Math.min(mStd.envMapIntensity ?? 1, isGlassHint ? 0.72 : 0.62);
+      mStd.envMapIntensity = Math.min(mStd.envMapIntensity ?? 1, isGlassHint ? 0.78 : 0.76);
     }
     if (!isGlassHint) {
       if ('roughness' in mat) {
@@ -1523,7 +1542,8 @@ function buildRealGlbVehicleRig(
       }
       if ('clearcoat' in mat) {
         const mPhys = mat as THREE.MeshPhysicalMaterial;
-        mPhys.clearcoat = Math.min(mPhys.clearcoat ?? 0, 0.45);
+        mPhys.clearcoat = Math.min(mPhys.clearcoat ?? 0, 0.96);
+        mPhys.clearcoatRoughness = Math.min(mPhys.clearcoatRoughness ?? 0.12, 0.06);
       }
     }
     if (!isGlassHint && mat.transparent) {
@@ -1728,11 +1748,20 @@ function buildRealGlbVehicleRig(
   }
 
   const aoShadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(spec.halfWidth * 2.75, spec.halfLength * 2.28),
-    new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, opacity: 0.78, depthWrite: false })
+    new THREE.PlaneGeometry(spec.halfWidth * 2.82, spec.halfLength * 2.36),
+    new THREE.MeshBasicMaterial({
+      map: shadowTex,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    })
   );
   aoShadow.rotation.x = -Math.PI / 2;
-  aoShadow.position.set(0, 0.015, 0);
+  aoShadow.position.set(0, 0.022, 0);
+  aoShadow.renderOrder = 2;
   root.add(aoShadow);
 
   const { left: headLeft, right: headRight } = partitionLeftRightMeshes(headMeshes);
@@ -1814,15 +1843,13 @@ function buildRealGlbVehicleRig(
       brokenR = parts.headlightRBroken;
       damagePitch = (parts.frontBumperDent - parts.rearBumperDent) * 0.032;
       damageRoll = parts.chassisSkew * 0.042;
-      const roughnessBump = Math.max(0, (100 - health) / 100) * 0.26;
-      bodyMaterial.roughness = THREE.MathUtils.clamp(customization.roughness + roughnessBump, 0.16, 0.88);
+      applyCarClearCoat(bodyMaterial, customization, isSoftwareGl, health);
       syncLights();
     },
     applyCustomization(cust: VehicleCustomization) {
+      customization = cust;
       bodyMaterial.color.set(cust.paintColor);
-      bodyMaterial.metalness = THREE.MathUtils.clamp(cust.metalness, 0.14, 0.56);
-      bodyMaterial.roughness = THREE.MathUtils.clamp(cust.roughness, 0.14, 0.72);
-      bodyMaterial.clearcoat = THREE.MathUtils.clamp(cust.clearcoat, 0, 1) * 0.65;
+      applyCarClearCoat(bodyMaterial, cust, isSoftwareGl, 100);
       rimMaterial.color.set(cust.rimColor);
       spoiler.updateStyle(cust.spoilerStyle);
     },
@@ -1993,16 +2020,20 @@ function buildFerrariRig(
   const tempSteerQuat = new THREE.Quaternion();
 
   const aoShadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.65, 5.2),
+    new THREE.PlaneGeometry(2.75, 5.45),
     new THREE.MeshBasicMaterial({
       map: contactShadowTex,
       transparent: true,
-      opacity: 0.8,
+      opacity: 0.9,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     })
   );
   aoShadow.rotation.x = -Math.PI / 2;
-  aoShadow.position.set(0, 0.015, 0.12);
+  aoShadow.position.set(0, 0.022, 0.08);
+  aoShadow.renderOrder = 2;
   root.add(aoShadow);
 
   const { left: headLeft, right: headRight } = partitionLeftRightMeshes(headlightMeshes);
@@ -2064,18 +2095,13 @@ function buildFerrariRig(
       brokenR = parts.headlightRBroken;
       damagePitch = (parts.frontBumperDent - parts.rearBumperDent) * 0.032;
       damageRoll = parts.chassisSkew * 0.042;
-      bodyMaterial.roughness = THREE.MathUtils.clamp(
-        customization.roughness + Math.max(0, (100 - health) / 100) * 0.25,
-        0.16,
-        0.88
-      );
+      applyCarClearCoat(bodyMaterial, customization, isSoftwareGl, health);
       syncLights();
     },
     applyCustomization(cust: VehicleCustomization) {
+      customization = cust;
       bodyMaterial.color.set(cust.paintColor);
-      bodyMaterial.metalness = THREE.MathUtils.clamp(cust.metalness, 0.14, 0.56);
-      bodyMaterial.roughness = THREE.MathUtils.clamp(cust.roughness, 0.14, 0.72);
-      bodyMaterial.clearcoat = THREE.MathUtils.clamp(cust.clearcoat, 0, 1) * 0.65;
+      applyCarClearCoat(bodyMaterial, cust, isSoftwareGl, 100);
       rimMaterial.color.set(cust.rimColor);
       spoiler.updateStyle(cust.spoilerStyle);
     },
@@ -2240,11 +2266,20 @@ function buildRallyGtRig(
   }
 
   const aoShadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.6, 5.2),
-    new THREE.MeshBasicMaterial({ map: contactShadowTex, transparent: true, opacity: 0.78, depthWrite: false })
+    new THREE.PlaneGeometry(2.7, 5.45),
+    new THREE.MeshBasicMaterial({
+      map: contactShadowTex,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    })
   );
   aoShadow.rotation.x = -Math.PI / 2;
-  aoShadow.position.set(0, 0.015, 0.15);
+  aoShadow.position.set(0, 0.022, 0.12);
+  aoShadow.renderOrder = 2;
   root.add(aoShadow);
 
   const { left: headLeft, right: headRight } = partitionLeftRightMeshes(headMeshes);
@@ -2298,18 +2333,13 @@ function buildRallyGtRig(
       brokenR = parts.headlightRBroken;
       damagePitch = (parts.frontBumperDent - parts.rearBumperDent) * 0.032;
       damageRoll = parts.chassisSkew * 0.042;
-      bodyPaintMat.roughness = THREE.MathUtils.clamp(
-        customization.roughness + Math.max(0, (100 - health) / 100) * 0.25,
-        0.16,
-        0.88
-      );
+      applyCarClearCoat(bodyPaintMat, customization, isSoftwareGl, health);
       syncLights();
     },
     applyCustomization(cust: VehicleCustomization) {
+      customization = cust;
       bodyPaintMat.color.set(cust.paintColor);
-      bodyPaintMat.metalness = THREE.MathUtils.clamp(cust.metalness, 0.14, 0.56);
-      bodyPaintMat.roughness = THREE.MathUtils.clamp(cust.roughness, 0.14, 0.72);
-      bodyPaintMat.clearcoat = THREE.MathUtils.clamp(cust.clearcoat, 0, 1) * 0.65;
+      applyCarClearCoat(bodyPaintMat, cust, isSoftwareGl, 100);
       rimMat.color.set(cust.rimColor);
       spoiler.updateStyle(cust.spoilerStyle);
     },
@@ -2333,9 +2363,9 @@ export function createVehicleRig(
   const cust: VehicleCustomization = customization ?? {
     paintColor: spec.defaultPaint,
     rimColor: spec.defaultRimColor,
-    clearcoat: 0.7,
-    metalness: 0.42,
-    roughness: 0.28,
+    clearcoat: 0.96,
+    metalness: 0.48,
+    roughness: 0.24,
     finishStyle: 'gloss',
     rimStyle: 'stock',
     spoilerStyle: 'none',

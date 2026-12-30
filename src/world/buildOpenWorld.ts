@@ -23,6 +23,16 @@ import {
   createCrackedRockPbrSet,
   createSculptedBoulderGeometry,
 } from '../scene/rockNormalMap';
+import {
+  attachArchitecturalCornerAO,
+  createVehicleContactAOTexture,
+} from '../scene/ambientOcclusion';
+import {
+  buildParkedCarModelCatalog,
+  createParkedCarMaterialSet,
+  mountInstancedParkedCarGroup,
+  type ParkedCarModelId,
+} from '../scene/highPolyParkedCars';
 import type { GraphicsQuality } from '../types/game';
 import {
   getRegionAt,
@@ -59,6 +69,15 @@ export interface OpenWorldRig {
   colliderGrid: SpatialHashGrid;
   wallCollidersForCamera: THREE.Object3D[];
   roadMaterial: THREE.MeshStandardMaterial;
+  syncAsphaltWetness: (
+    roughness: number,
+    metalness: number,
+    envMapIntensity: number,
+    puddleCoverage?: number,
+    skyColor?: THREE.Color
+  ) => void;
+  setPlanarReflection: (state: import('../scene/planarRoadReflection').PlanarReflectionState | null) => void;
+  getAsphaltMaterials: () => readonly THREE.MeshStandardMaterial[];
   windowMaterials: THREE.MeshStandardMaterial[];
   lampBulbMaterial: THREE.MeshStandardMaterial;
   oceanMaterial: THREE.MeshStandardMaterial;
@@ -330,9 +349,9 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
     normalMap: asphaltSystem.normalMap,
     normalScale: new THREE.Vector2(0.48, 0.48),
     roughnessMap: asphaltSystem.roughnessMap,
-    roughness: 0.86,
-    metalness: 0.05,
-    envMapIntensity: 0.75,
+    roughness: 1.0,
+    metalness: 0.04,
+    envMapIntensity: 1.1,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
@@ -520,18 +539,27 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
   ];
   const facadeTints = [0xd6e1ec, 0xc4d4e0, 0xe8dfd2, 0xd8cab8, 0xf2e8dc, 0xf0e9de];
   const windowMaterials: THREE.MeshStandardMaterial[] = facadeSets.map((tex, idx) =>
-    new THREE.MeshStandardMaterial({
-      color: facadeTints[idx],
-      map: tex.map,
-      normalMap: tex.normalMap,
-      normalScale: new THREE.Vector2(0.75, 0.75),
-      roughnessMap: tex.roughnessMap,
-      emissive: new THREE.Color(0xffe0a8),
-      emissiveMap: tex.emissiveMap,
-      emissiveIntensity: 0.08,
-      roughness: idx < 2 ? 0.68 : 0.86,
-      metalness: idx < 2 ? 0.32 : 0.06,
-    })
+    attachArchitecturalCornerAO(
+      new THREE.MeshStandardMaterial({
+        color: facadeTints[idx],
+        map: tex.map,
+        normalMap: tex.normalMap,
+        normalScale: new THREE.Vector2(0.75, 0.75),
+        roughnessMap: tex.roughnessMap,
+        emissive: new THREE.Color(0xffe0a8),
+        emissiveMap: tex.emissiveMap,
+        emissiveIntensity: 0.08,
+        roughness: idx < 2 ? 0.68 : 0.86,
+        metalness: idx < 2 ? 0.32 : 0.06,
+      }),
+      {
+        minAo: 0.46,
+        baseFadeUv: 0.14,
+        topCreaseStrength: 0.12,
+        edgeCreaseStrength: 0.10,
+        variantId: `ow-bldg-${idx}`,
+      }
+    )
   );
   const roofMat = new THREE.MeshStandardMaterial({ color: 0x383e46, roughness: 0.85 });
   const sidewalkPbr = createSidewalkPaverPbrSet(anisotropy);
@@ -1120,61 +1148,38 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
   alleyPoleInst.computeBoundingSphere();
   mafiAlleyChunk.add(alleyPoleInst);
 
-  // Curb-Parked Neighborhood Sedans tucked cleanly along Mafi alley edges (clear drivable center > 5.4m)
-  const parkedAlleyCarGeoList: THREE.BufferGeometry[] = [];
-  const lowerHull = new THREE.BoxGeometry(1.72, 0.62, 4.15);
-  lowerHull.translate(0, 0.56, 0);
-  const cabinTop = new THREE.BoxGeometry(1.48, 0.52, 2.05);
-  cabinTop.translate(0, 1.12, -0.1);
-  parkedAlleyCarGeoList.push(lowerHull, cabinTop);
-  const mergedParkedCarGeo = mergeGeometries(parkedAlleyCarGeoList, false);
-  lowerHull.dispose();
-  cabinTop.dispose();
-
-  const parkedCarSpots: { x: number; z: number; yaw: number; color: number }[] = [
-    { x: 193.5, z: -187.25, yaw: Math.PI / 2, color: 0xf1f5f9 }, // کوی مروت (South curb)
-    { x: 253.0, z: -192.75, yaw: -Math.PI / 2, color: 0xcbd5e1 }, // کوی مروت (North curb)
-    { x: 202.25, z: -171.0, yaw: 0, color: 0xd6d3d1 }, // کوی شهید کوه‌کمری (West curb)
-    { x: 266.6, z: -206.0, yaw: Math.PI, color: 0xe2e8f0 }, // کوی ۴ مافی (East curb)
-    { x: 215.5, z: -105.4, yaw: Math.PI / 2, color: 0xf8fafc }, // کوی نهم پیروزی
+  // High-poly curb-parked Iranian sedans (Peugeot 405 GLX & classic Paykan 1600) tucked along Mafi alley edges
+  const parkedCarSpots: { x: number; z: number; yaw: number; colorIdx: number; modelId: ParkedCarModelId }[] = [
+    { x: 193.5, z: -187.25, yaw: Math.PI / 2, colorIdx: 0, modelId: 'peugeot_405' }, // کوی مروت (South curb)
+    { x: 253.0, z: -192.75, yaw: -Math.PI / 2, colorIdx: 1, modelId: 'paykan' }, // کوی مروت (North curb)
+    { x: 202.25, z: -171.0, yaw: 0, colorIdx: 3, modelId: 'paykan' }, // کوی شهید کوه‌کمری (West curb)
+    { x: 266.6, z: -206.0, yaw: Math.PI, colorIdx: 4, modelId: 'peugeot_405' }, // کوی ۴ مافی (East curb)
+    { x: 215.5, z: -105.4, yaw: Math.PI / 2, colorIdx: 5, modelId: 'paykan' }, // کوی نهم پیروزی (Taxi Saffron)
   ];
-  const parkedBodyInst = new THREE.InstancedMesh(
-    mergedParkedCarGeo,
-    new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.34, metalness: 0.35, clearcoat: 0.75 }),
-    parkedCarSpots.length
+  const parkedCatalog = buildParkedCarModelCatalog();
+  const parkedMats = createParkedCarMaterialSet(isSoftwareGl);
+  mountInstancedParkedCarGroup(
+    mafiAlleyChunk,
+    parkedCatalog.peugeot_405,
+    parkedMats,
+    parkedCarSpots
+      .filter((pc) => pc.modelId === 'peugeot_405')
+      .map((pc) => ({ x: pc.x, y: 0, z: pc.z, yaw: pc.yaw, colorIdx: pc.colorIdx })),
+    !isSoftwareGl
   );
-  const wheelGeoSmall = new THREE.CylinderGeometry(0.32, 0.32, 0.22, 12);
-  wheelGeoSmall.rotateZ(Math.PI / 2);
-  const parkedWheelInst = new THREE.InstancedMesh(
-    wheelGeoSmall,
-    new THREE.MeshStandardMaterial({ color: 0x16191e, roughness: 0.85 }),
-    parkedCarSpots.length * 4
+  mountInstancedParkedCarGroup(
+    mafiAlleyChunk,
+    parkedCatalog.paykan,
+    parkedMats,
+    parkedCarSpots
+      .filter((pc) => pc.modelId === 'paykan')
+      .map((pc) => ({ x: pc.x, y: 0, z: pc.z, yaw: pc.yaw, colorIdx: pc.colorIdx })),
+    !isSoftwareGl
   );
-  const pColTmp = new THREE.Color();
   parkedCarSpots.forEach((pc, idx) => {
-    dummy.position.set(pc.x, 0, pc.z);
-    dummy.rotation.set(0, pc.yaw, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    parkedBodyInst.setMatrixAt(idx, dummy.matrix);
-    pColTmp.setHex(pc.color);
-    parkedBodyInst.setColorAt(idx, pColTmp);
-
-    const sin = Math.sin(pc.yaw);
-    const cos = Math.cos(pc.yaw);
-    const offsets: [number, number][] = [
-      [-0.78, 1.25], [0.78, 1.25], [-0.78, -1.25], [0.78, -1.25],
-    ];
-    offsets.forEach(([ox, oz], wi) => {
-      dummy.position.set(pc.x + ox * cos + oz * sin, 0.32, pc.z - ox * sin + oz * cos);
-      dummy.rotation.set(0, pc.yaw, 0);
-      dummy.updateMatrix();
-      parkedWheelInst.setMatrixAt(idx * 4 + wi, dummy.matrix);
-    });
-
     const isX = Math.abs(Math.sin(pc.yaw)) > 0.7;
-    const hw = isX ? 2.05 : 0.88;
-    const hd = isX ? 0.88 : 2.05;
+    const hw = isX ? 2.15 : 0.88;
+    const hd = isX ? 0.88 : 2.15;
     colliders.push({
       id: `mafi-parked-car-${idx}`,
       minX: pc.x - hw,
@@ -1184,13 +1189,32 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
       maxY: 1.5,
     });
   });
-  parkedBodyInst.instanceMatrix.needsUpdate = true;
-  if (parkedBodyInst.instanceColor) parkedBodyInst.instanceColor.needsUpdate = true;
-  parkedWheelInst.instanceMatrix.needsUpdate = true;
-  parkedBodyInst.computeBoundingSphere();
-  parkedWheelInst.computeBoundingSphere();
-  parkedBodyInst.castShadow = !isSoftwareGl;
-  mafiAlleyChunk.add(parkedBodyInst, parkedWheelInst);
+  const parkedAoGeo = new THREE.PlaneGeometry(2.55, 5.15);
+  parkedAoGeo.rotateX(-Math.PI / 2);
+  const parkedAoInst = new THREE.InstancedMesh(
+    parkedAoGeo,
+    new THREE.MeshBasicMaterial({
+      map: createVehicleContactAOTexture('car', anisotropy),
+      transparent: true,
+      opacity: 0.84,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    }),
+    parkedCarSpots.length
+  );
+  parkedCarSpots.forEach((pc, idx) => {
+    dummy.position.set(pc.x, 0.025, pc.z);
+    dummy.rotation.set(0, pc.yaw, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    parkedAoInst.setMatrixAt(idx, dummy.matrix);
+  });
+  parkedAoInst.instanceMatrix.needsUpdate = true;
+  parkedAoInst.computeBoundingSphere();
+  parkedAoInst.renderOrder = 2;
+  mafiAlleyChunk.add(parkedAoInst);
 
   // Physical & visual yellow-black neighborhood speed bumps (سرعت‌گیر کوچه)
   for (const sb of WORLD_SPEED_BUMPS) {
@@ -1682,6 +1706,9 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
     colliderGrid,
     wallCollidersForCamera,
     roadMaterial,
+    syncAsphaltWetness: asphaltSystem.syncWetness,
+    setPlanarReflection: asphaltSystem.setPlanarReflection,
+    getAsphaltMaterials: asphaltSystem.getMaterials,
     windowMaterials,
     lampBulbMaterial,
     oceanMaterial,

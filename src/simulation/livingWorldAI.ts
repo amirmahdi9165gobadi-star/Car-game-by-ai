@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { SpatialAABB, SpatialHashGrid } from '../engine/spatialGrid';
+import { createVehicleContactAOMesh, type VehicleAOVariant } from '../scene/ambientOcclusion';
 import type { LoadedVehicleAssets } from '../scene/vehicleLoader';
 import { GRAPHICS_PRESET_CONFIGS, type GraphicsQuality } from '../types/game';
 import { getTerrainHeight } from '../world/terrainMath';
@@ -239,6 +240,20 @@ export class LivingWorldAIManager {
       });
 
       wrapper.add(clone);
+
+      // Fitted under-car ambient occlusion (rounded chassis cavity + 4 dark tire contact patches)
+      const scaledW = Math.max(1.5, scaledBox.max.x - scaledBox.min.x);
+      const scaledL = Math.max(3.2, scaledBox.max.z - scaledBox.min.z);
+      const aoVariant: VehicleAOVariant =
+        tpl.kind === 'bus' ? 'bus' : tpl.kind === 'suv' || tpl.kind === 'ambulance' || tpl.kind === 'delivery' ? 'suv' : 'car';
+      const carAo = createVehicleContactAOMesh(scaledW * 1.38, scaledL * 1.24, {
+        variant: aoVariant,
+        opacity: 0.84,
+        yOffset: 0.025,
+        zOffset: (scaledBox.max.z + scaledBox.min.z) * 0.5,
+      });
+      wrapper.add(carAo);
+
       const loop = LOOPS[cfg.loopIdx];
       const [sx, sz] = loop[cfg.wpIdx % loop.length];
       const [nx, nz] = loop[(cfg.wpIdx + 1) % loop.length];

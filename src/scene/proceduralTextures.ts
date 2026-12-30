@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { synthesizeVehicleContactAOBuffer } from './ambientOcclusion';
 import { tileableFbm } from './realisticTextures';
 
 function makeCanvas(width: number, height: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -808,17 +809,17 @@ export function createWindshieldStickerTexture(anisotropy: number): THREE.Canvas
 }
 
 /**
- * Soft radial contact shadow under the car and standing props.
+ * High-detail rounded underbody chassis cavity + 4-tire contact AO texture.
  */
-export function createContactShadowTexture(): THREE.CanvasTexture {
-  const [canvas, ctx] = makeCanvas(256, 256);
-  const grad = ctx.createRadialGradient(128, 128, 22, 128, 128, 126);
-  grad.addColorStop(0, 'rgba(8, 10, 14, 0.82)');
-  grad.addColorStop(0.55, 'rgba(8, 10, 14, 0.44)');
-  grad.addColorStop(1, 'rgba(8, 10, 14, 0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 256, 256);
-  const tex = new THREE.CanvasTexture(canvas);
+export function createContactShadowTexture(): THREE.DataTexture {
+  const buf = synthesizeVehicleContactAOBuffer(256, 'car');
+  const tex = new THREE.DataTexture(buf.rgba, buf.size, buf.size, THREE.RGBAFormat);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
   return tex;
 }
