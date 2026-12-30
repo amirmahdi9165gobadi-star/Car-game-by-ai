@@ -228,6 +228,7 @@ function getFallbackWhiteTexture(): THREE.DataTexture {
 
 function getSharedGltfLoader(): GLTFLoader {
   if (!sharedGltfLoader) {
+    THREE.Cache.enabled = true;
     sharedLoadingManager = new THREE.LoadingManager();
     sharedDracoLoader = new DRACOLoader(sharedLoadingManager);
     sharedDracoLoader.setDecoderPath('/draco/gltf/');
@@ -317,27 +318,47 @@ function getSharedGltfLoader(): GLTFLoader {
   return sharedGltfLoader;
 }
 
+function loadGltfWithRetry(url: string, attempts = 3): Promise<GLTF | null> {
+  const loader = getSharedGltfLoader();
+  return new Promise<GLTF | null>((resolve) => {
+    const attemptLoad = (remaining: number, delayMs: number) => {
+      loader.load(
+        url,
+        (gltf) => resolve(gltf),
+        undefined,
+        () => {
+          if (remaining > 1) {
+            setTimeout(() => attemptLoad(remaining - 1, delayMs + 350), delayMs);
+          } else {
+            resolve(null);
+          }
+        }
+      );
+    };
+    attemptLoad(attempts, 300);
+  });
+}
+
 function loadGltfKey(key: AssetKey): Promise<GLTF | null> {
   const existing = inflightAssetLoads.get(key);
   if (existing) return existing;
 
-  const loader = getSharedGltfLoader();
   const url = ASSET_URLS[key];
-  const promise = new Promise<GLTF | null>((resolve) => {
-    loader.load(
-      url,
-      (gltf) => resolve(gltf),
-      undefined,
-      () => resolve(null)
-    );
+  const promise = loadGltfWithRetry(url, 3).then((gltf) => {
+    if (!gltf) {
+      // Allow future retries instead of permanently failing on transient proxy blips
+      inflightAssetLoads.delete(key);
+    }
+    return gltf;
   });
   inflightAssetLoads.set(key, promise);
   return promise;
 }
 
 function loadFleetGltf(id: VehicleId): Promise<GLTF | null> {
-  if (fleetGltfCache.has(id)) {
-    return Promise.resolve(fleetGltfCache.get(id) ?? null);
+  const cached = fleetGltfCache.get(id);
+  if (cached) {
+    return Promise.resolve(cached);
   }
   const inflight = inflightFleetLoads.get(id);
   if (inflight) return inflight;
@@ -345,20 +366,12 @@ function loadFleetGltf(id: VehicleId): Promise<GLTF | null> {
   const url = VEHICLE_SPECS[id]?.modelUrl;
   if (!url) return Promise.resolve(null);
 
-  const loader = getSharedGltfLoader();
-  const promise = new Promise<GLTF | null>((resolve) => {
-    loader.load(
-      url,
-      (gltf) => {
-        fleetGltfCache.set(id, gltf);
-        resolve(gltf);
-      },
-      undefined,
-      () => {
-        fleetGltfCache.set(id, null);
-        resolve(null);
-      }
-    );
+  const promise = loadGltfWithRetry(url, 3).then((gltf) => {
+    inflightFleetLoads.delete(id);
+    if (gltf) {
+      fleetGltfCache.set(id, gltf);
+    }
+    return gltf;
   });
   inflightFleetLoads.set(id, promise);
   return promise;
@@ -527,16 +540,27 @@ export async function preloadEssentialVehicleAssets(
     onProgress(pct, 'در حال آماده‌سازی مدل‌های سه‌بعدی ناوگان...');
   };
 
-  await Promise.all([
-    ...keyList.map(async (key) => {
+  // Limit startup GLB concurrency so the iframe proxy isn't flooded alongside GIS/DEM fetches
+  const tasks: Array<() => Promise<void>> = [
+    ...keyList.map((key) => async () => {
       assets[key] = await loadGltfKey(key);
       bumpProgress();
     }),
-    ...fleetList.map(async (fid) => {
+    ...fleetList.map((fid) => async () => {
       assets.fleetGltfs[fid] = await loadFleetGltf(fid);
       bumpProgress();
     }),
-  ]);
+  ];
+  const concurrency = 3;
+  let nextIdx = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, tasks.length) }, async () => {
+      while (nextIdx < tasks.length) {
+        const current = nextIdx++;
+        await tasks[current]();
+      }
+    })
+  );
 
   onProgress(95, 'آماده‌سازی ترافیک شهری و محله مافی...');
 
@@ -688,7 +712,7 @@ export function streamRemainingVehicleAssets(
           assets[key] = gltf;
           onVehicleReady(ASSET_KEY_TO_VEHICLES[key]);
         }
-        await new Promise((r) => setTimeout(r, 60));
+        await new Promise((r) => setTimeout(r, 120));
       }
     }
 
@@ -701,7 +725,7 @@ export function streamRemainingVehicleAssets(
         assets.fleetGltfs[fid] = gltf;
         onVehicleReady([fid]);
       }
-      await new Promise((r) => setTimeout(r, 45));
+      await new Promise((r) => setTimeout(r, 90));
     }
   })();
 }

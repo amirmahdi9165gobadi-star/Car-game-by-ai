@@ -34,19 +34,6 @@ function makeSignTexture(
   return t;
 }
 
-function makeCurbStripeTexture(anisotropy: number): THREE.CanvasTexture {
-  return makeSignTexture(256, 32, anisotropy, (ctx, w, h) => {
-    for (let x = 0; x < w; x += 64) {
-      ctx.fillStyle = (x / 64) % 2 === 0 ? '#1e6b3f' : '#ebe9e1';
-      ctx.fillRect(x, 0, 64, h);
-    }
-    ctx.fillStyle = 'rgba(0,0,0,0.18)';
-    ctx.fillRect(0, h - 6, w, 6);
-    ctx.fillStyle = 'rgba(255,255,255,0.12)';
-    ctx.fillRect(0, 0, w, 3);
-  });
-}
-
 function makeSportsBannerTexture(anisotropy: number): THREE.CanvasTexture {
   return makeSignTexture(1024, 384, anisotropy, (ctx, w, h) => {
     // Upper 2 stories: crisp off-white aluminum composite cladding (above red awnings at y <= 3.3m -> v <= 0.32 -> bottom 32%!)
@@ -392,11 +379,6 @@ export function buildChaharrahMafiLandmarks(opts: MafiLandmarkOptions): THREE.Gr
   const root = new THREE.Group();
   root.name = 'chaharrah_mafi_photoreal';
 
-  const curbStripeTex = registerTex(makeCurbStripeTexture(anisotropy));
-  curbStripeTex.wrapS = THREE.RepeatWrapping;
-  curbStripeTex.wrapT = THREE.ClampToEdgeWrapping;
-  curbStripeTex.repeat.set(8, 1);
-
   const sportsBannerTex = registerTex(makeSportsBannerTexture(anisotropy));
   const lcdWingTex = registerTex(makeLcdWingTexture(anisotropy));
   const whiteArchedTex = registerTex(makeWhiteArchedTexture(anisotropy));
@@ -439,19 +421,14 @@ export function buildChaharrahMafiLandmarks(opts: MafiLandmarkOptions): THREE.Gr
   const slateGreyMat = registerMat(new THREE.MeshStandardMaterial({ map: rearSlateAptTex, roughness: 0.76 }));
   const warmYellowMat = registerMat(new THREE.MeshStandardMaterial({ map: rearYellowAptTex, roughness: 0.76 }));
   const creamTrimMat = registerMat(new THREE.MeshStandardMaterial({ color: 0xebe4d4, roughness: 0.78 }));
-  const shrubMat = registerMat(new THREE.MeshStandardMaterial({ color: 0x486e33, roughness: 0.92 }));
-  const flowerMat = registerMat(new THREE.MeshStandardMaterial({ color: 0xc97b2b, roughness: 0.9 }));
-  const curbStripeMat = registerMat(new THREE.MeshStandardMaterial({ map: curbStripeTex, roughness: 0.85 }));
-  const medianTopMat = registerMat(new THREE.MeshStandardMaterial({ color: 0x6b6a5e, roughness: 0.94 }));
-  const medianBoxMats = [curbStripeMat, curbStripeMat, medianTopMat, medianTopMat, curbStripeMat, curbStripeMat];
   const sportsFacadeMat = registerMat(new THREE.MeshStandardMaterial({ map: sportsBannerTex, roughness: 0.46, metalness: 0.14 }));
   const lcdWingMat = registerMat(new THREE.MeshStandardMaterial({ map: lcdWingTex, roughness: 0.42, emissive: 0x451a03, emissiveIntensity: 0.18 }));
   const whiteArchedMat = registerMat(new THREE.MeshStandardMaterial({ map: whiteArchedTex, roughness: 0.62 }));
   const buffTowerMat = registerMat(new THREE.MeshStandardMaterial({ map: buffTowerTex, roughness: 0.84 }));
   const bakeryMat = registerMat(new THREE.MeshStandardMaterial({ map: bakeryTex, roughness: 0.72 }));
   const billboardMat = registerMat(new THREE.MeshStandardMaterial({ map: billboardTex, roughness: 0.65 }));
-  const bannerYellowMat = registerMat(new THREE.MeshStandardMaterial({ map: bannerYellowTex, side: THREE.DoubleSide, roughness: 0.7 }));
-  const bannerTealMat = registerMat(new THREE.MeshStandardMaterial({ map: bannerTealTex, side: THREE.DoubleSide, roughness: 0.7 }));
+  const bannerYellowMat = registerMat(new THREE.MeshStandardMaterial({ map: bannerYellowTex, roughness: 0.7 }));
+  const bannerTealMat = registerMat(new THREE.MeshStandardMaterial({ map: bannerTealTex, roughness: 0.7 }));
   const sigPoleWhiteMat = registerMat(new THREE.MeshStandardMaterial({ color: 0xd4d6d9, roughness: 0.45, metalness: 0.5 }));
   const sigBoxMat = registerMat(new THREE.MeshStandardMaterial({ color: 0x181c22, roughness: 0.7 }));
   const sigRedMat = registerMat(new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xef4444, emissiveIntensity: 1.5 }));
@@ -694,112 +671,208 @@ export function buildChaharrahMafiLandmarks(opts: MafiLandmarkOptions): THREE.Gr
   }
 
   // =========================================================================
-  // 5. GREEN-AND-WHITE BOULEVARD MEDIANS, SHRUB PLANTERS &
-  //    TWIN VERTICAL BANNER POLES — strictly centered between real OSM carriageways!
+  // 5. ZEBRA PEDESTRIAN CROSSWALKS, UPGRADED SIGNAL MASTS & CORNER PLAQUES
+  //    (Continuous green-and-white boulevard medians are now generated along
+  //    the full real OSM length of Dastgheib & Resalat by buildDastgheibResalat.ts
+  //    with an exact open junction box at Chaharrah Mafi — zero overlap!)
   // =========================================================================
-  const medians: Array<{ ax: number; az: number; bx: number; bz: number; width: number; bannerPoleAt?: number }> = [
-    // Resalat NE median (dead-center between outbound & inbound Resalat!)
-    { ax: 237.0, az: 289.0, bx: 260.0, bz: 262.0, width: 2.0, bannerPoleAt: 0.24 },
-    // Resalat SW median (dead-center between outbound & inbound Resalat!)
-    { ax: 198.5, az: 328.7, bx: 162.2, bz: 365.0, width: 2.0, bannerPoleAt: 0.22 },
-    // Dastgheib SE median (dead-center between Saheli->Mafi & Mafi->Saheli carriageways!)
-    { ax: 238.0, az: 334.0, bx: 274.0, bz: 378.0, width: 1.9, bannerPoleAt: 0.24 },
+  const crosswalkMat = registerMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xf4f5f6,
+      roughness: 0.78,
+      metalness: 0.0,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    })
+  );
+  const sigAmberMat = registerMat(
+    new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xf59e0b, emissiveIntensity: 0.45 })
+  );
+
+  // Zebra pedestrian crosswalk bars aligned across all 4 approaches of Chaharrah Mafi
+  // (centered on exact real OSM carriageway midpoints!)
+  const crosswalks: Array<{ cx: number; cz: number; dirX: number; dirZ: number; span: number }> = [
+    // Dastgheib SE approach (Saheli -> Mafi, crisp bars cleanly ahead of median nose)
+    { cx: 241.0, cz: 336.5, dirX: 0.65, dirZ: 0.76, span: 18.0 },
+    // Dastgheib NW approach
+    { cx: 200.2, cz: 276.9, dirX: -0.65, dirZ: -0.76, span: 10.8 },
+    // Resalat NE approach
+    { cx: 244.2, cz: 280.5, dirX: 0.68, dirZ: -0.73, span: 19.5 },
+    // Resalat SW approach
+    { cx: 197.6, cz: 329.5, dirX: -0.68, dirZ: 0.73, span: 18.5 },
   ];
-
-  for (const m of medians) {
-    const dx = m.bx - m.ax;
-    const dz = m.bz - m.az;
-    const len = Math.hypot(dx, dz);
-    const yaw = Math.atan2(dx, dz);
-    const mx = (m.ax + m.bx) * 0.5;
-    const mz = (m.az + m.bz) * 0.5;
-    const my = demY(mx, mz);
-
-    const mg = new THREE.Group();
-    mg.position.set(mx, my + 0.08, mz);
-    mg.rotation.y = yaw;
-
-    // Raised green-and-white striped curb island (concrete/soil top, striped vertical curbs)
-    const island = new THREE.Mesh(addGeo(new THREE.BoxGeometry(m.width, 0.36, len)), medianBoxMats);
-    island.position.y = 0.18;
-    island.receiveShadow = true;
-    mg.add(island);
-
-    // Low rounded nose shrub planter at intersection-facing tip
-    const nose = new THREE.Mesh(addGeo(new THREE.CylinderGeometry(m.width * 0.52, m.width * 0.55, 0.38, 12)), [curbStripeMat, medianTopMat, medianTopMat]);
-    nose.position.set(0, 0.19, -len * 0.5);
-    mg.add(nose);
-
-    const shrub = new THREE.Mesh(addGeo(new THREE.DodecahedronGeometry(m.width * 0.42, 1)), shrubMat);
-    shrub.scale.set(1.0, 0.52, 1.3);
-    shrub.position.set(0, 0.42, -len * 0.5 + 1.2);
-    mg.add(shrub);
-
-    for (let f = -1; f <= 1; f++) {
-      const fl = new THREE.Mesh(addGeo(new THREE.SphereGeometry(0.22, 6, 6)), flowerMat);
-      fl.position.set(f * 0.42, 0.44, -len * 0.5 + 0.3);
-      mg.add(fl);
+  for (const cw of crosswalks) {
+    const yaw = Math.atan2(cw.dirX, cw.dirZ);
+    const nx = -cw.dirZ;
+    const nz = cw.dirX;
+    const stripes = Math.max(8, Math.floor(cw.span / 1.24));
+    for (let s = 0; s < stripes; s++) {
+      const off = (s - (stripes - 1) * 0.5) * 1.22;
+      const sx = cw.cx + nx * off;
+      const sz = cw.cz + nz * off;
+      const sy = demY(sx, sz) + 0.128;
+      const bar = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.58, 0.02, 3.2)), crosswalkMat);
+      bar.position.set(sx, sy, sz);
+      bar.rotation.y = yaw;
+      root.add(bar);
     }
-
-    // Twin tall vertical advertising banner poles (exact signature of photos 1, 3, 4, 5, 6, 7, 10!)
-    if (m.bannerPoleAt !== undefined) {
-      const pz = -len * 0.5 + len * m.bannerPoleAt;
-      const pole = new THREE.Mesh(addGeo(new THREE.CylinderGeometry(0.11, 0.14, 9.8, 8)), sigPoleWhiteMat);
-      pole.position.set(0, 4.9, pz);
-      mg.add(pole);
-
-      const crossbar = new THREE.Mesh(addGeo(new THREE.BoxGeometry(2.6, 0.1, 0.1)), steelMat);
-      crossbar.position.set(0, 9.4, pz);
-      mg.add(crossbar);
-      const crossbarLow = new THREE.Mesh(addGeo(new THREE.BoxGeometry(2.6, 0.1, 0.1)), steelMat);
-      crossbarLow.position.set(0, 4.4, pz);
-      mg.add(crossbarLow);
-
-      const leftBan = new THREE.Mesh(addGeo(new THREE.PlaneGeometry(1.12, 4.85)), bannerYellowMat);
-      leftBan.position.set(-0.68, 6.9, pz);
-      mg.add(leftBan);
-
-      const rightBan = new THREE.Mesh(addGeo(new THREE.PlaneGeometry(1.12, 4.85)), bannerTealMat);
-      rightBan.position.set(0.68, 6.9, pz);
-      mg.add(rightBan);
-    }
-
-    root.add(mg);
   }
 
-  // Tall white cantilever traffic signal masts on the wide intersection corners (photos 2, 3, 6, 12)
+  // Tall white cantilever traffic signal masts on all 4 wide intersection corners (red/amber/green, clear of asphalt!)
   const mastSpots: Array<{ x: number; z: number; yaw: number }> = [
     { x: 245, z: 318, yaw: Math.PI * 0.72 },
-    { x: 204, z: 274, yaw: -Math.PI * 0.28 },
+    { x: 208.0, z: 267.5, yaw: -Math.PI * 0.28 },
     { x: 193, z: 312, yaw: Math.PI * 0.22 },
-    { x: 232, z: 342, yaw: -Math.PI * 0.75 },
+    { x: 228.5, z: 348.5, yaw: -Math.PI * 0.75 },
   ];
   for (const ms of mastSpots) {
     const sg = new THREE.Group();
     sg.position.set(ms.x, demY(ms.x, ms.z) + 0.05, ms.z);
     sg.rotation.y = ms.yaw;
 
+    const base = new THREE.Mesh(addGeo(new THREE.CylinderGeometry(0.28, 0.34, 0.38, 8)), steelMat);
+    base.position.y = 0.19;
     const pole = new THREE.Mesh(addGeo(new THREE.CylinderGeometry(0.11, 0.16, 6.2, 8)), sigPoleWhiteMat);
     pole.position.y = 3.1;
     const arm = new THREE.Mesh(addGeo(new THREE.BoxGeometry(4.4, 0.16, 0.16)), sigPoleWhiteMat);
     arm.position.set(-2.0, 5.95, 0);
     for (const bx of [-1.8, -3.5]) {
-      const box = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.54, 1.48, 0.36)), sigBoxMat);
-      box.position.set(bx, 5.65, 0);
-      const r = new THREE.Mesh(addGeo(new THREE.SphereGeometry(0.13, 8, 8)), sigRedMat);
-      r.position.set(bx, 6.08, 0.18);
-      const gr = new THREE.Mesh(addGeo(new THREE.SphereGeometry(0.13, 8, 8)), sigGreenMat);
-      gr.position.set(bx, 5.22, 0.18);
-      sg.add(box, r, gr);
+      const box = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.54, 1.72, 0.36)), sigBoxMat);
+      box.position.set(bx, 5.58, 0);
+      const r = new THREE.Mesh(addGeo(new THREE.SphereGeometry(0.125, 8, 8)), sigRedMat);
+      r.position.set(bx, 6.12, 0.18);
+      const am = new THREE.Mesh(addGeo(new THREE.SphereGeometry(0.125, 8, 8)), sigAmberMat);
+      am.position.set(bx, 5.58, 0.18);
+      const gr = new THREE.Mesh(addGeo(new THREE.SphereGeometry(0.125, 8, 8)), sigGreenMat);
+      gr.position.set(bx, 5.04, 0.18);
+      sg.add(box, r, am, gr);
     }
-    sg.add(pole, arm);
+    sg.add(base, pole, arm);
     root.add(sg);
   }
 
-  // Lush mature Oriental plane trees framing the 4 Chaharrah Mafi corners behind sidewalks
+  // Twin vertical municipal banner pole right on the Dastgheib SE median island nose
+  // (back-to-back non-mirrored FrontSide planes at graceful 7.3m height so full banner reads clearly!)
+  {
+    const bx = 249.6;
+    const bz = 347.6;
+    const bg = new THREE.Group();
+    bg.position.set(bx, demY(bx, bz) + 0.36, bz);
+    bg.rotation.y = Math.atan2(227.1 - bx, 310.4 - bz);
+    const pole = new THREE.Mesh(addGeo(new THREE.CylinderGeometry(0.1, 0.13, 7.3, 8)), sigPoleWhiteMat);
+    pole.position.y = 3.65;
+    const topBar = new THREE.Mesh(addGeo(new THREE.BoxGeometry(2.35, 0.08, 0.08)), steelMat);
+    topBar.position.y = 6.95;
+    const botBar = new THREE.Mesh(addGeo(new THREE.BoxGeometry(2.35, 0.08, 0.08)), steelMat);
+    botBar.position.y = 3.15;
+    for (const [sideX, mat] of [
+      [-0.6, bannerYellowMat],
+      [0.6, bannerTealMat],
+    ] as const) {
+      const front = new THREE.Mesh(addGeo(new THREE.PlaneGeometry(1.0, 3.55)), mat);
+      front.position.set(sideX, 5.05, 0.025);
+      const back = new THREE.Mesh(addGeo(new THREE.PlaneGeometry(1.0, 3.55)), mat);
+      back.rotation.y = Math.PI;
+      back.position.set(sideX, 5.05, -0.025);
+      bg.add(front, back);
+    }
+    bg.add(pole, topBar, botBar);
+    root.add(bg);
+  }
+
+  // Corner green/white municipal street-name plaques (بلوار شهید دستغیب / بلوار رسالت)
+  const makePlaque = (x: number, z: number, yaw: number, text: string, bgHex: string) => {
+    const tex = registerTex(
+      makeSignTexture(256, 72, anisotropy, (ctx, w, h) => {
+        ctx.fillStyle = bgHex;
+        ctx.fillRect(0, 0, w, h);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(4, 4, w - 8, h - 8);
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = 'bold 26px Tahoma, "Vazirmatn", sans-serif';
+        ctx.fillText(text, w * 0.5, h * 0.52);
+      })
+    );
+    const pm = registerMat(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.55, side: THREE.DoubleSide }));
+    const pg = new THREE.Group();
+    pg.position.set(x, demY(x, z) + 0.04, z);
+    pg.rotation.y = yaw;
+    const p = new THREE.Mesh(addGeo(new THREE.CylinderGeometry(0.055, 0.07, 3.2, 6)), sigPoleWhiteMat);
+    p.position.y = 1.6;
+    const plate = new THREE.Mesh(addGeo(new THREE.BoxGeometry(1.85, 0.52, 0.06)), pm);
+    plate.position.y = 3.05;
+    pg.add(p, plate);
+    root.add(pg);
+  };
+  makePlaque(256.8, 333.8, Math.atan2(223.5 - 256.8, 305.5 - 333.8), 'بلوار شهید دستغیب', '#0f5c4d');
+  makePlaque(194, 286, Math.atan2(223.5 - 194, 305.5 - 286), 'بلوار رسالت', '#1e3a8a');
+
+  // East-SE commercial retail infill hugging the sidewalk along Dastgheib SE (closes bare foreground right lawn!)
+  const plazaMat = registerMat(new THREE.MeshStandardMaterial({ color: 0xbcb8ad, roughness: 0.92 }));
+  const greenAwningMat = registerMat(new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.86 }));
+  const eastRetailStrips: Array<{
+    x: number;
+    z: number;
+    w: number;
+    d: number;
+    h: number;
+    mat: THREE.Material;
+    awningMat: THREE.Material;
+  }> = [
+    { x: 266.0, z: 330.0, w: 14.5, d: 10.2, h: 11.4, mat: warmYellowMat, awningMat: redAwningMat },
+    { x: 274.5, z: 342.5, w: 14.0, d: 10.0, h: 10.0, mat: brownBrickMat, awningMat: greenAwningMat },
+  ];
+  for (const b of eastRetailStrips) {
+    const g = new THREE.Group();
+    const by = demY(b.x, b.z);
+    g.position.set(b.x, by, b.z);
+    // Align frontage parallel to Dastgheib SE carriageway (facing SW toward roadway)
+    const yaw = Math.atan2(-0.76, 0.65);
+    g.rotation.y = yaw;
+
+    const apron = new THREE.Mesh(addGeo(new THREE.BoxGeometry(b.w + 4.5, 0.14, b.d + 7.5)), plazaMat);
+    apron.position.set(0, 0.04, 2.2);
+    apron.receiveShadow = true;
+    g.add(apron);
+
+    const plinth = new THREE.Mesh(addGeo(new THREE.BoxGeometry(b.w + 0.3, 1.8, b.d + 0.3)), darkPlinthMat);
+    plinth.position.y = -0.5;
+    g.add(plinth);
+
+    const body = new THREE.Mesh(addGeo(new THREE.BoxGeometry(b.w, b.h, b.d)), b.mat);
+    body.position.y = b.h * 0.5;
+    body.castShadow = true;
+    body.receiveShadow = true;
+    g.add(body);
+
+    const cap = new THREE.Mesh(addGeo(new THREE.BoxGeometry(b.w + 0.4, 0.36, b.d + 0.4)), creamTrimMat);
+    cap.position.y = b.h + 0.18;
+    g.add(cap);
+
+    // Recessed dark storefront bays + sloped fabric awning facing the street (+Z local)
+    for (let i = -2; i <= 2; i++) {
+      const bay = new THREE.Mesh(addGeo(new THREE.BoxGeometry(2.2, 2.8, 0.16)), darkGlassMat);
+      bay.position.set(i * 2.65, 1.5, b.d * 0.5 + 0.08);
+      g.add(bay);
+    }
+    const aw = new THREE.Mesh(addGeo(new THREE.BoxGeometry(b.w * 0.92, 0.14, 1.65)), b.awningMat);
+    aw.position.set(0, 3.15, b.d * 0.5 + 0.78);
+    aw.rotation.x = 0.28;
+    g.add(aw);
+
+    root.add(g);
+  }
+
+  // Lush mature Oriental plane trees framing the 4 Chaharrah Mafi corners & SE sidewalk strip
   const cornerTrees: Array<{ x: number; z: number; scale: number; rot: number }> = [
     { x: 253, z: 292, scale: 1.25, rot: 0.4 },
     { x: 252, z: 326, scale: 1.15, rot: 1.7 },
+    { x: 259.2, z: 335.2, scale: 1.18, rot: 2.1 },
+    { x: 272.0, z: 349.5, scale: 1.18, rot: 0.8 },
     { x: 196, z: 263, scale: 1.32, rot: 2.3 },
     { x: 226, z: 261, scale: 1.18, rot: 0.9 },
     { x: 189, z: 286, scale: 1.12, rot: 3.1 },

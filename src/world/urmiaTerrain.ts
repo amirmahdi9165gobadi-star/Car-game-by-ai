@@ -88,19 +88,34 @@ export function getUrmiaDemData(): UrmiaDemData | null {
 export async function loadUrmiaDemData(): Promise<UrmiaDemData | null> {
   if (_demData) return _demData;
   if (_loadingPromise) return _loadingPromise;
-  _loadingPromise = fetch('/data/urmia_dem.json')
-    .then((res) => {
-      if (!res.ok) return null;
-      return res.json() as Promise<UrmiaDemData>;
-    })
-    .then((data) => {
-      if (data && data.inner?.elevationsM?.length > 0) {
-        _demData = data;
-        return data;
+  _loadingPromise = (async () => {
+    for (let i = 0; i < 3; i++) {
+      try {
+        const res = await fetch('/data/urmia_dem.json');
+        if (!res.ok) {
+          if (res.status >= 500 && i < 2) {
+            await new Promise((r) => setTimeout(r, 350 * (i + 1)));
+            continue;
+          }
+          _loadingPromise = null;
+          return null;
+        }
+        const data = (await res.json()) as UrmiaDemData;
+        if (data && data.inner?.elevationsM?.length > 0) {
+          _demData = data;
+          return data;
+        }
+        _loadingPromise = null;
+        return null;
+      } catch {
+        if (i < 2) {
+          await new Promise((r) => setTimeout(r, 350 * (i + 1)));
+        }
       }
-      return null;
-    })
-    .catch(() => null);
+    }
+    _loadingPromise = null;
+    return null;
+  })();
   return _loadingPromise;
 }
 

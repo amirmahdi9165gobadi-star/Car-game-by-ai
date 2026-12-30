@@ -3,13 +3,26 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { SpatialHashGrid, type SpatialAABB } from '../engine/spatialGrid';
 import {
   createArchitecturalFacadePbrSet,
-  createAsphaltPbrSet,
   createDirtRoadPbrSet,
   createIranianFacadePbrSet,
   createRunwayConcretePbrSet,
   createSidewalkPaverPbrSet,
   createTerrainDetailPbrSet,
 } from '../scene/realisticTextures';
+import {
+  ASPHALT_UV_SCALE,
+  computeWorldSpaceAsphaltUV,
+  createGlobalAsphaltSystem,
+} from '../scene/asphaltSystem';
+import {
+  DEFAULT_TERRAIN_NOISE_CONFIG,
+  DIRT_ROAD_NOISE_CONFIG,
+  attachTerrainProceduralNoise,
+} from '../scene/proceduralSurfaceNoise';
+import {
+  createCrackedRockPbrSet,
+  createSculptedBoulderGeometry,
+} from '../scene/rockNormalMap';
 import type { GraphicsQuality } from '../types/game';
 import {
   getRegionAt,
@@ -268,15 +281,18 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
   terrainGeo.computeVertexNormals();
 
   const terrainDetail = createTerrainDetailPbrSet(anisotropy, 260);
-  const terrainMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    map: terrainDetail.map,
-    normalMap: terrainDetail.normalMap,
-    normalScale: new THREE.Vector2(1.05, 1.05),
-    roughnessMap: terrainDetail.roughnessMap,
-    roughness: 0.94,
-    metalness: 0.02,
-  });
+  const terrainMat = attachTerrainProceduralNoise(
+    new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      map: terrainDetail.map,
+      normalMap: terrainDetail.normalMap,
+      normalScale: new THREE.Vector2(1.05, 1.05),
+      roughnessMap: terrainDetail.roughnessMap,
+      roughness: 0.94,
+      metalness: 0.02,
+    }),
+    { ...DEFAULT_TERRAIN_NOISE_CONFIG, variantId: 'ow-terrain' }
+  );
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   terrainMesh.receiveShadow = true;
   root.add(terrainMesh);
@@ -307,34 +323,44 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
   // =========================================================================
   // 3. TERRAIN-CONFORMING ASPHALT ROADS, DIRT TRAILS, CIRCUIT & RUNWAY
   // =========================================================================
-  const asphaltPbr = createAsphaltPbrSet(anisotropy);
+  const asphaltSystem = createGlobalAsphaltSystem(anisotropy);
   const roadMaterial = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: asphaltPbr.map,
-    normalMap: asphaltPbr.normalMap,
-    normalScale: new THREE.Vector2(0.65, 0.65),
-    roughnessMap: asphaltPbr.roughnessMap,
-    roughness: 0.84,
-    metalness: 0.08,
-    envMapIntensity: 0.9,
+    color: 0xf4eee6,
+    map: asphaltSystem.map,
+    normalMap: asphaltSystem.normalMap,
+    normalScale: new THREE.Vector2(0.48, 0.48),
+    roughnessMap: asphaltSystem.roughnessMap,
+    roughness: 0.86,
+    metalness: 0.05,
+    envMapIntensity: 0.75,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
+  });
+  asphaltSystem.enhanceMaterial(roadMaterial, {
+    variantId: 'open-world-main',
+    macroStrength: 0.44,
+    wearStrength: 0.36,
+    roughnessVar: 0.14,
+    tintStrength: 0.85,
   });
 
   const dirtPbr = createDirtRoadPbrSet(anisotropy);
-  const dirtRoadMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: dirtPbr.map,
-    normalMap: dirtPbr.normalMap,
-    normalScale: new THREE.Vector2(0.85, 0.85),
-    roughnessMap: dirtPbr.roughnessMap,
-    roughness: 0.96,
-    metalness: 0.0,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
-  });
+  const dirtRoadMat = attachTerrainProceduralNoise(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: dirtPbr.map,
+      normalMap: dirtPbr.normalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: dirtPbr.roughnessMap,
+      roughness: 0.96,
+      metalness: 0.0,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    }),
+    DIRT_ROAD_NOISE_CONFIG
+  );
 
   const runwayPbr = createRunwayConcretePbrSet(anisotropy);
   const runwayMat = new THREE.MeshStandardMaterial({
@@ -380,12 +406,17 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
       const h = getTerrainHeight(wx, wz) + yExtra;
       pa.setXYZ(i, wx, h, wz);
 
-      // Metric world-space UVs prevent any stretching across 100m..1040m roads
-      const alongMeters = (axis === 'x' ? lx : lz) + length * 0.5;
-      const acrossNorm = (axis === 'x' ? lz : lx) / width + 0.5;
-      const uVal = isRunway ? acrossNorm : acrossNorm * Math.max(1, width / 10.5);
-      const vVal = alongMeters * (isRunway ? 0.045 : 0.095);
-      uvAttr.setXY(i, uVal, vVal);
+      // Continuous metric world-space UVs prevent any stretching across 100m..1040m roads
+      if (mat === roadMaterial) {
+        const [uVal, vVal] = computeWorldSpaceAsphaltUV(wx, wz, ASPHALT_UV_SCALE);
+        uvAttr.setXY(i, uVal, vVal);
+      } else {
+        const alongMeters = (axis === 'x' ? lx : lz) + length * 0.5;
+        const acrossNorm = (axis === 'x' ? lz : lx) / width + 0.5;
+        const uVal = isRunway ? acrossNorm : acrossNorm * Math.max(1, width / 10.5);
+        const vVal = alongMeters * (isRunway ? 0.045 : 0.095);
+        uvAttr.setXY(i, uVal, vVal);
+      }
     }
     geo.computeVertexNormals();
     const mesh = new THREE.Mesh(geo, mat);
@@ -1537,7 +1568,7 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
     root.add(pTrunkInst, pCrownInst);
   }
 
-  // Desert Sandstone Rocks & Mountain Boulders (InstancedMesh + Colliders)
+  // Desert Sandstone Rocks & Mountain Boulders (Sculpted Triplanar UV + Deep Cracked Normal Map)
   const rockCoords: { x: number; y: number; z: number; s: number; rx: number; ry: number }[] = [];
   let rSeed = 44519;
   const rRand = () => {
@@ -1554,23 +1585,49 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
     rockCoords.push({ x: rx, y: gy, z: rz, s, rx: rRand() * 3, ry: rRand() * 3 });
   }
 
+  // Prominent desert & mountain sightline boulders near gas-desert roadside (off asphalt!)
+  const showcaseRockSeeds: [number, number, number][] = [
+    [356, 108, 1.55],
+    [362, 114, 1.05],
+    [355, 131, 1.3],
+    [340, 146, 1.15],
+  ];
+  for (const [rx, rz, s] of showcaseRockSeeds) {
+    if (!isOnPavedRoad(rx, rz)) {
+      rockCoords.push({ x: rx, y: getTerrainHeight(rx, rz), z: rz, s, rx: (rx * 0.17) % 1.4, ry: (rz * 0.23) % 6.28 });
+    }
+  }
+
   if (rockCoords.length > 0) {
-    const rockInst = new THREE.InstancedMesh(
-      new THREE.DodecahedronGeometry(2.6, 0),
-      new THREE.MeshStandardMaterial({
-        color: 0x9c7b56,
-        normalMap: dirtPbr.normalMap,
-        normalScale: new THREE.Vector2(0.65, 0.65),
-        roughness: 0.92,
-      }),
-      rockCoords.length
-    );
+    const sandstoneRockPbr = createCrackedRockPbrSet(anisotropy, 'sandstone', 1.0, 512);
+    const boulderGeo = createSculptedBoulderGeometry(2.6, 2, 31, 6.2);
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: sandstoneRockPbr.map,
+      normalMap: sandstoneRockPbr.normalMap,
+      normalScale: new THREE.Vector2(1.95, 1.95),
+      roughnessMap: sandstoneRockPbr.roughnessMap,
+      roughness: 0.96,
+      metalness: 0.02,
+    });
+    const rockInst = new THREE.InstancedMesh(boulderGeo, rockMat, rockCoords.length);
+    const rockTint = new THREE.Color();
     rockCoords.forEach((rk, i) => {
-      dummy.position.set(rk.x, rk.y + rk.s * 0.8, rk.z);
-      dummy.rotation.set(rk.rx, rk.ry, 0);
-      dummy.scale.set(rk.s * 1.2, rk.s * 0.85, rk.s);
+      dummy.position.set(rk.x, rk.y + rk.s * 0.42, rk.z);
+      dummy.rotation.set(rk.rx * 0.25, rk.ry, ((i % 7) - 3) * 0.06);
+      dummy.scale.set(rk.s * 1.24, rk.s * 0.84, rk.s * 1.06);
       dummy.updateMatrix();
       rockInst.setMatrixAt(i, dummy.matrix);
+
+      // Subtle natural sandstone/ochre/reddish-buff variation across boulders
+      const tShift = ((i * 73) % 100) / 100;
+      const isMountainRock = rk.z < -260;
+      if (isMountainRock) {
+        rockTint.setRGB(0.76 + tShift * 0.16, 0.74 + tShift * 0.14, 0.72 + tShift * 0.14);
+      } else {
+        rockTint.setRGB(0.92 + tShift * 0.1, 0.86 + tShift * 0.1, 0.78 + tShift * 0.1);
+      }
+      rockInst.setColorAt(i, rockTint);
 
       colliders.push({
         id: `rock-${i}`,
@@ -1582,6 +1639,9 @@ export function buildOpenWorld(anisotropy: number, isSoftwareGl: boolean): OpenW
       });
     });
     rockInst.instanceMatrix.needsUpdate = true;
+    if (rockInst.instanceColor) rockInst.instanceColor.needsUpdate = true;
+    rockInst.castShadow = !isSoftwareGl;
+    rockInst.receiveShadow = true;
     rockInst.computeBoundingSphere();
     root.add(rockInst);
   }

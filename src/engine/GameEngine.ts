@@ -1585,9 +1585,11 @@ export class GameEngine {
         wm.emissiveIntensity = refWin;
       }
       this.realUrmia.lampBulbMaterial.emissiveIntensity = this.openWorld.lampBulbMaterial.emissiveIntensity;
-      this.realUrmia.roadMaterial.roughness = this.openWorld.roadMaterial.roughness;
-      this.realUrmia.roadMaterial.metalness = this.openWorld.roadMaterial.metalness;
-      this.realUrmia.roadMaterial.envMapIntensity = this.openWorld.roadMaterial.envMapIntensity;
+      this.realUrmia.syncAsphaltWetness(
+        this.openWorld.roadMaterial.roughness,
+        this.openWorld.roadMaterial.metalness,
+        this.openWorld.roadMaterial.envMapIntensity
+      );
     }
 
     // Update Minimap Telemetry

@@ -170,19 +170,43 @@ export interface UrmiaCityData {
 let _cachedData: UrmiaCityData | null = null;
 let _loadingPromise: Promise<UrmiaCityData> | null = null;
 
+async function fetchUrmiaJsonWithRetry(url: string, attempts = 3): Promise<UrmiaCityData> {
+  let lastErr: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) {
+        if (res.status >= 500 && i < attempts - 1) {
+          await new Promise((r) => setTimeout(r, 350 * (i + 1)));
+          continue;
+        }
+        throw new Error(`Failed to load Urmia city GIS data (HTTP ${res.status})`);
+      }
+      return (await res.json()) as UrmiaCityData;
+    } catch (err) {
+      lastErr = err;
+      if (i < attempts - 1) {
+        await new Promise((r) => setTimeout(r, 350 * (i + 1)));
+      }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Failed to load Urmia city GIS data');
+}
+
 export async function loadUrmiaCityData(): Promise<UrmiaCityData> {
   if (_cachedData) return _cachedData;
   if (_loadingPromise) return _loadingPromise;
-  _loadingPromise = fetch('/data/urmia_city.json')
-    .then((res) => {
-      if (!res.ok) throw new Error(`Failed to load Urmia city GIS data (HTTP ${res.status})`);
-      return res.json() as Promise<UrmiaCityData>;
-    })
+  _loadingPromise = fetchUrmiaJsonWithRetry('/data/urmia_city.json')
     .then((data) => {
       _cachedData = data;
       // Pre-warm O(1) road spatial hash index immediately after parse
       getRoadSpatialIndex(data);
       return data;
+    })
+    .catch((err) => {
+      // Allow future retries instead of permanently caching a rejected promise
+      _loadingPromise = null;
+      throw err;
     });
   return _loadingPromise;
 }

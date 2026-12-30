@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { SpatialHashGrid, type SpatialAABB } from '../engine/spatialGrid';
 import {
-  createAsphaltPbrSet,
   createBitumenRoofPbrSet,
   createLeafClusterTexture,
   createMetricGroundShopPbrSet,
@@ -15,6 +14,24 @@ import {
   createTerrainDetailPbrSet,
   createUrbanGroundPbrSet,
 } from '../scene/realisticTextures';
+import {
+  ASPHALT_UV_SCALE,
+  applyWorldSpaceAsphaltUVs,
+  computeWorldSpaceAsphaltUV,
+  createGlobalAsphaltSystem,
+} from '../scene/asphaltSystem';
+import {
+  DEFAULT_TERRAIN_NOISE_CONFIG,
+  MOUNTAIN_TERRAIN_NOISE_CONFIG,
+  PARK_GRASS_NOISE_CONFIG,
+  RIVER_BANK_NOISE_CONFIG,
+  URBAN_GROUND_NOISE_CONFIG,
+  attachTerrainProceduralNoise,
+} from '../scene/proceduralSurfaceNoise';
+import {
+  createCrackedRockPbrSet,
+  createSculptedBoulderGeometry,
+} from '../scene/rockNormalMap';
 import type { GraphicsQuality } from '../types/game';
 import {
   findNearestUrmiaRoad,
@@ -43,12 +60,17 @@ import {
   MAFI_CENTER,
   MAFI_INFILL_EXCLUSION_RADIUS,
 } from './buildMafiIntersection';
+import {
+  buildDastgheibAndResalatCorridors,
+  COURTHOUSE_POS,
+} from './buildDastgheibResalat';
 
 export interface RealUrmiaCityRig {
   root: THREE.Group;
   colliderGrid: SpatialHashGrid;
   wallCollidersForCamera: THREE.Object3D[];
   roadMaterial: THREE.MeshStandardMaterial;
+  syncAsphaltWetness: (roughness: number, metalness: number, envMapIntensity: number) => void;
   windowMaterials: THREE.MeshStandardMaterial[];
   lampBulbMaterial: THREE.MeshStandardMaterial;
   setCheckpoint: (pos: { x: number; z: number } | null, isFinish?: boolean) => void;
@@ -201,7 +223,8 @@ function buildSegmentRibbon(
   uvScale = 0.085,
   addCaps = true,
   sampleY?: (x: number, z: number) => number,
-  metricU = false
+  metricU = false,
+  worldSpaceUv = false
 ): THREE.BufferGeometry | null {
   const dx = bx - ax;
   const dz = bz - az;
@@ -230,7 +253,16 @@ function buildSegmentRibbon(
   const normals: number[] = [];
   pushTriNormal(normals, x0, y0, z0, x2, y2, z2, x1, y1, z1);
   pushTriNormal(normals, x1, y1, z1, x2, y2, z2, x3, y3, z3);
-  const uvs: number[] = [0, 0, 0, v1, u1, 0, u1, 0, 0, v1, u1, v1];
+  let uvs: number[];
+  if (worldSpaceUv) {
+    const [u0, v0] = computeWorldSpaceAsphaltUV(x0, z0, uvScale);
+    const [u1w, v1w] = computeWorldSpaceAsphaltUV(x1, z1, uvScale);
+    const [u2, v2] = computeWorldSpaceAsphaltUV(x2, z2, uvScale);
+    const [u3, v3] = computeWorldSpaceAsphaltUV(x3, z3, uvScale);
+    uvs = [u0, v0, u2, v2, u1w, v1w, u1w, v1w, u2, v2, u3, v3];
+  } else {
+    uvs = [0, 0, 0, v1, u1, 0, u1, 0, 0, v1, u1, v1];
+  }
 
   if (addCaps) {
     const capSegs = halfWidth >= 5.0 ? 8 : 6;
@@ -250,11 +282,18 @@ function buildSegmentRibbon(
         const py0 = sampleY ? sampleY(px0, pz0) : cy;
         positions.push(cx, cy, cz, px1, py1, pz1, px0, py0, pz0);
         pushTriNormal(normals, cx, cy, cz, px1, py1, pz1, px0, py0, pz0);
-        uvs.push(
-          0.5, 0.5,
-          0.5 + Math.cos(a1) * 0.5, 0.5 + Math.sin(a1) * 0.5,
-          0.5 + Math.cos(a0) * 0.5, 0.5 + Math.sin(a0) * 0.5
-        );
+        if (worldSpaceUv) {
+          const [cu, cv] = computeWorldSpaceAsphaltUV(cx, cz, uvScale);
+          const [p1u, p1v] = computeWorldSpaceAsphaltUV(px1, pz1, uvScale);
+          const [p0u, p0v] = computeWorldSpaceAsphaltUV(px0, pz0, uvScale);
+          uvs.push(cu, cv, p1u, p1v, p0u, p0v);
+        } else {
+          uvs.push(
+            0.5, 0.5,
+            0.5 + Math.cos(a1) * 0.5, 0.5 + Math.sin(a1) * 0.5,
+            0.5 + Math.cos(a0) * 0.5, 0.5 + Math.sin(a0) * 0.5
+          );
+        }
       }
     }
   }
@@ -1004,7 +1043,7 @@ export function buildRealUrmiaCity(
   };
 
   // Shared PBR texture sets (1:1 true metric architectural & landscape scale!)
-  const asphaltPbr = createAsphaltPbrSet(anisotropy);
+  const asphaltSystem = createGlobalAsphaltSystem(anisotropy, registerTex);
   const sidewalkPbr = createSidewalkPaverPbrSet(anisotropy);
   const terrainPbr = createTerrainDetailPbrSet(anisotropy, 560);
   const outerTerrainMap = terrainPbr.map.clone();
@@ -1027,18 +1066,6 @@ export function buildRealUrmiaCity(
   const parkGrassPbr = createParkGrassPbrSet(anisotropy, 0.095);
   const riverBankPbr = createRiverBankPbrSet(anisotropy, 1.0);
   const urbanGroundPbr = createUrbanGroundPbrSet(anisotropy, 0.065);
-  const parkingAsphaltMap = asphaltPbr.map.clone();
-  parkingAsphaltMap.repeat.set(0.14, 0.14);
-  parkingAsphaltMap.needsUpdate = true;
-  const parkingAsphaltNormal = asphaltPbr.normalMap.clone();
-  parkingAsphaltNormal.repeat.set(0.14, 0.14);
-  parkingAsphaltNormal.needsUpdate = true;
-  const parkingAsphaltRough = asphaltPbr.roughnessMap.clone();
-  parkingAsphaltRough.repeat.set(0.14, 0.14);
-  parkingAsphaltRough.needsUpdate = true;
-  registerTex(parkingAsphaltMap);
-  registerTex(parkingAsphaltNormal);
-  registerTex(parkingAsphaltRough);
   const brickWarmPbr = createMetricUpperFacadePbrSet(anisotropy, 'brick_warm', 11);
   const brickOchrePbr = createMetricUpperFacadePbrSet(anisotropy, 'brick_ochre', 19);
   const travertinePbr = createMetricUpperFacadePbrSet(anisotropy, 'travertine_roman', 29);
@@ -1050,9 +1077,10 @@ export function buildRealUrmiaCity(
   const barkTex = createPlaneTreeBarkTexture(anisotropy);
   const leafClusterTex = createLeafClusterTexture(anisotropy);
   const pineBoughTex = createPineBoughTexture(anisotropy);
+  const graniteRockPbr = createCrackedRockPbrSet(anisotropy, 'granite', 1.0, 512);
+  const slateRockPbr = createCrackedRockPbrSet(anisotropy, 'slate', 1.0, 512);
 
   [
-    asphaltPbr,
     sidewalkPbr,
     terrainPbr,
     outerTerrainPbr,
@@ -1066,6 +1094,8 @@ export function buildRealUrmiaCity(
     commercialFacade,
     civicFacade,
     groundShopPbr,
+    graniteRockPbr,
+    slateRockPbr,
   ].forEach((set) => {
     registerTex(set.map);
     registerTex(set.normalMap);
@@ -1097,29 +1127,35 @@ export function buildRealUrmiaCity(
   const spanX = bounds.maxX - bounds.minX;
   const spanZ = bounds.maxZ - bounds.minZ;
 
-  const baseTerrainColorMat = registerMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      map: terrainPbr.map,
-      normalMap: terrainPbr.normalMap,
-      normalScale: new THREE.Vector2(1.15, 1.15),
-      roughnessMap: terrainPbr.roughnessMap,
-      roughness: 0.94,
-      metalness: 0.0,
-    })
+  const baseTerrainColorMat = attachTerrainProceduralNoise(
+    registerMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: terrainPbr.map,
+        normalMap: terrainPbr.normalMap,
+        normalScale: new THREE.Vector2(1.15, 1.15),
+        roughnessMap: terrainPbr.roughnessMap,
+        roughness: 0.94,
+        metalness: 0.0,
+      })
+    ),
+    DEFAULT_TERRAIN_NOISE_CONFIG
   );
-  const outerMountainMat = registerMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      map: outerTerrainPbr.map,
-      normalMap: outerTerrainPbr.normalMap,
-      normalScale: new THREE.Vector2(1.35, 1.35),
-      roughnessMap: outerTerrainPbr.roughnessMap,
-      roughness: 0.96,
-      metalness: 0.0,
-    })
+  const outerMountainMat = attachTerrainProceduralNoise(
+    registerMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: outerTerrainPbr.map,
+        normalMap: outerTerrainPbr.normalMap,
+        normalScale: new THREE.Vector2(1.35, 1.35),
+        roughnessMap: outerTerrainPbr.roughnessMap,
+        roughness: 0.96,
+        metalness: 0.0,
+      })
+    ),
+    MOUNTAIN_TERRAIN_NOISE_CONFIG
   );
 
   // Authentic Urmia valley, orchard basin & Zagros limestone biome palette
@@ -1288,15 +1324,18 @@ export function buildRealUrmiaCity(
     landmarkGeos.add(groundGeo);
     innerTerrainMesh = new THREE.Mesh(
       groundGeo,
-      registerMat(
-        new THREE.MeshStandardMaterial({
-          color: 0x998b71,
-          map: terrainPbr.map,
-          normalMap: terrainPbr.normalMap,
-          roughnessMap: terrainPbr.roughnessMap,
-          roughness: 0.94,
-          metalness: 0.0,
-        })
+      attachTerrainProceduralNoise(
+        registerMat(
+          new THREE.MeshStandardMaterial({
+            color: 0x998b71,
+            map: terrainPbr.map,
+            normalMap: terrainPbr.normalMap,
+            roughnessMap: terrainPbr.roughnessMap,
+            roughness: 0.94,
+            metalness: 0.0,
+          })
+        ),
+        DEFAULT_TERRAIN_NOISE_CONFIG
       )
     );
     innerTerrainMesh.position.set(centerX, -0.14, centerZ);
@@ -1395,38 +1434,66 @@ export function buildRealUrmiaCity(
     innerTerrainMesh.material = activeSatMat;
   };
 
-  // Shared PBR city materials
+  // Shared PBR city materials — global world-space asphalt system across all road classes
   const roadMaterial = registerMat(
     new THREE.MeshStandardMaterial({
       color: 0xf4eee6,
-      map: asphaltPbr.map,
-      normalMap: asphaltPbr.normalMap,
-      roughnessMap: asphaltPbr.roughnessMap,
-      roughness: 0.90,
+      map: asphaltSystem.map,
+      normalMap: asphaltSystem.normalMap,
+      normalScale: new THREE.Vector2(0.46, 0.46),
+      roughnessMap: asphaltSystem.roughnessMap,
+      roughness: 0.9,
       metalness: 0.03,
       side: THREE.DoubleSide,
     })
   );
+  asphaltSystem.enhanceMaterial(roadMaterial, {
+    variantId: 'main',
+    macroStrength: 0.44,
+    wearStrength: 0.34,
+    roughnessVar: 0.14,
+    tintStrength: 0.9,
+  });
+
   const alleyMat = registerMat(
     new THREE.MeshStandardMaterial({
-      color: 0xbcb3a6,
-      map: asphaltPbr.map,
-      normalMap: asphaltPbr.normalMap,
+      color: 0xd9cfc2,
+      map: asphaltSystem.map,
+      normalMap: asphaltSystem.normalMap,
+      normalScale: new THREE.Vector2(0.54, 0.54),
+      roughnessMap: asphaltSystem.roughnessMap,
       roughness: 0.93,
       metalness: 0.02,
       side: THREE.DoubleSide,
     })
   );
+  asphaltSystem.enhanceMaterial(alleyMat, {
+    variantId: 'alley',
+    macroStrength: 0.5,
+    wearStrength: 0.48,
+    roughnessVar: 0.18,
+    tintStrength: 1.0,
+  });
+
   const bridgeDeckMat = registerMat(
     new THREE.MeshStandardMaterial({
-      color: 0xe6e8eb,
-      map: asphaltPbr.map,
-      normalMap: asphaltPbr.normalMap,
-      roughness: 0.82,
-      metalness: 0.06,
+      color: 0xe6e7e8,
+      map: asphaltSystem.map,
+      normalMap: asphaltSystem.normalMap,
+      normalScale: new THREE.Vector2(0.42, 0.42),
+      roughnessMap: asphaltSystem.roughnessMap,
+      roughness: 0.84,
+      metalness: 0.05,
       side: THREE.DoubleSide,
     })
   );
+  asphaltSystem.enhanceMaterial(bridgeDeckMat, {
+    variantId: 'bridge',
+    macroStrength: 0.36,
+    wearStrength: 0.28,
+    roughnessVar: 0.12,
+    tintStrength: 0.55,
+  });
   const sidewalkMat = registerMat(
     new THREE.MeshStandardMaterial({
       color: 0xe5ded2,
@@ -1440,55 +1507,65 @@ export function buildRealUrmiaCity(
   const curbMat = registerMat(new THREE.MeshStandardMaterial({ color: 0xcbc3b6, roughness: 0.86, metalness: 0.0 }));
   const laneMarkMat = registerMat(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.72, side: THREE.DoubleSide }));
   const yellowLineMat = registerMat(new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.7, side: THREE.DoubleSide }));
-  const parkGrassMat = registerMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xe6edd8,
-      map: parkGrassPbr.map,
-      normalMap: parkGrassPbr.normalMap,
-      normalScale: new THREE.Vector2(0.95, 0.95),
-      roughnessMap: parkGrassPbr.roughnessMap,
-      roughness: 0.95,
-      metalness: 0.0,
-      side: THREE.DoubleSide,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    })
+  const parkGrassMat = attachTerrainProceduralNoise(
+    registerMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xe6edd8,
+        map: parkGrassPbr.map,
+        normalMap: parkGrassPbr.normalMap,
+        normalScale: new THREE.Vector2(0.95, 0.95),
+        roughnessMap: parkGrassPbr.roughnessMap,
+        roughness: 0.95,
+        metalness: 0.0,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      })
+    ),
+    PARK_GRASS_NOISE_CONFIG
   );
-  const landuseCommercialMat = registerMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xe3dac8,
-      map: urbanGroundPbr.map,
-      normalMap: urbanGroundPbr.normalMap,
-      roughnessMap: urbanGroundPbr.roughnessMap,
-      roughness: 0.95,
-      metalness: 0.0,
-      side: THREE.DoubleSide,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    })
+  const landuseCommercialMat = attachTerrainProceduralNoise(
+    registerMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xe3dac8,
+        map: urbanGroundPbr.map,
+        normalMap: urbanGroundPbr.normalMap,
+        roughnessMap: urbanGroundPbr.roughnessMap,
+        roughness: 0.95,
+        metalness: 0.0,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      })
+    ),
+    { ...URBAN_GROUND_NOISE_CONFIG, variantId: 'urban-comm' }
   );
-  const landuseIndustrialMat = registerMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xbcb6aa,
-      map: urbanGroundPbr.map,
-      normalMap: urbanGroundPbr.normalMap,
-      roughnessMap: urbanGroundPbr.roughnessMap,
-      roughness: 0.96,
-      metalness: 0.0,
-      side: THREE.DoubleSide,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    })
+  const landuseIndustrialMat = attachTerrainProceduralNoise(
+    registerMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xbcb6aa,
+        map: urbanGroundPbr.map,
+        normalMap: urbanGroundPbr.normalMap,
+        roughnessMap: urbanGroundPbr.roughnessMap,
+        roughness: 0.96,
+        metalness: 0.0,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      })
+    ),
+    { ...URBAN_GROUND_NOISE_CONFIG, variantId: 'urban-ind', gritStrength: 0.34 }
   );
   const parkingLotMat = registerMat(
     new THREE.MeshStandardMaterial({
-      color: 0x7c828a,
-      map: parkingAsphaltMap,
-      normalMap: parkingAsphaltNormal,
-      roughnessMap: parkingAsphaltRough,
+      color: 0xcbc7c0,
+      map: asphaltSystem.map,
+      normalMap: asphaltSystem.normalMap,
+      normalScale: new THREE.Vector2(0.5, 0.5),
+      roughnessMap: asphaltSystem.roughnessMap,
       roughness: 0.91,
       metalness: 0.02,
       side: THREE.DoubleSide,
@@ -1497,6 +1574,13 @@ export function buildRealUrmiaCity(
       polygonOffsetUnits: -1,
     })
   );
+  asphaltSystem.enhanceMaterial(parkingLotMat, {
+    variantId: 'parking',
+    macroStrength: 0.52,
+    wearStrength: 0.44,
+    roughnessVar: 0.16,
+    tintStrength: 0.8,
+  });
   const riverWaterMat = registerMat(
     new THREE.MeshStandardMaterial({
       color: 0x116b92,
@@ -1513,34 +1597,40 @@ export function buildRealUrmiaCity(
       side: THREE.DoubleSide,
     })
   );
-  const lakeRimMat = registerMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xdfcfb4,
-      map: riverBankPbr.map,
-      normalMap: riverBankPbr.normalMap,
-      roughnessMap: riverBankPbr.roughnessMap,
-      roughness: 0.9,
-      metalness: 0.0,
-      side: THREE.DoubleSide,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    })
+  const lakeRimMat = attachTerrainProceduralNoise(
+    registerMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xdfcfb4,
+        map: riverBankPbr.map,
+        normalMap: riverBankPbr.normalMap,
+        roughnessMap: riverBankPbr.roughnessMap,
+        roughness: 0.9,
+        metalness: 0.0,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      })
+    ),
+    { ...RIVER_BANK_NOISE_CONFIG, variantId: 'lake-rim' }
   );
-  const riverBankMat = registerMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xe6ddd0,
-      map: riverBankPbr.map,
-      normalMap: riverBankPbr.normalMap,
-      normalScale: new THREE.Vector2(1.15, 1.15),
-      roughnessMap: riverBankPbr.roughnessMap,
-      roughness: 0.94,
-      metalness: 0.0,
-      side: THREE.DoubleSide,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    })
+  const riverBankMat = attachTerrainProceduralNoise(
+    registerMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xe6ddd0,
+        map: riverBankPbr.map,
+        normalMap: riverBankPbr.normalMap,
+        normalScale: new THREE.Vector2(1.15, 1.15),
+        roughnessMap: riverBankPbr.roughnessMap,
+        roughness: 0.94,
+        metalness: 0.0,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      })
+    ),
+    RIVER_BANK_NOISE_CONFIG
   );
 
   // Building facade materials (6 authentic Urmia upper styles + dedicated 3.8m ground-floor shopfront + granite plinth + bitumen roof)
@@ -1581,6 +1671,28 @@ export function buildRealUrmiaCity(
     })
   );
   const trimMat = registerMat(new THREE.MeshStandardMaterial({ color: 0xdbd3c6, roughness: 0.84, metalness: 0.02 }));
+  const monumentStoneMat = registerMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xf2ece2,
+      map: graniteRockPbr.map,
+      normalMap: graniteRockPbr.normalMap,
+      normalScale: new THREE.Vector2(1.55, 1.55),
+      roughnessMap: graniteRockPbr.roughnessMap,
+      roughness: 0.92,
+      metalness: 0.02,
+    })
+  );
+  const slateBoulderMat = registerMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: slateRockPbr.map,
+      normalMap: slateRockPbr.normalMap,
+      normalScale: new THREE.Vector2(1.95, 1.95),
+      roughnessMap: slateRockPbr.roughnessMap,
+      roughness: 0.95,
+      metalness: 0.02,
+    })
+  );
   const balconyRailMat = registerMat(new THREE.MeshStandardMaterial({ color: 0x262b30, roughness: 0.45, metalness: 0.65 }));
   const coolerMetalMat = registerMat(new THREE.MeshStandardMaterial({ color: 0xc2c9cf, roughness: 0.48, metalness: 0.55 }));
   const seljukBrickMat = registerMat(new THREE.MeshStandardMaterial({ color: 0xb67d47, roughness: 0.9, metalness: 0.02 }));
@@ -1851,6 +1963,7 @@ export function buildRealUrmiaCity(
 
   const customMonumentZones = [
     { x: MAFI_CENTER.x, z: MAFI_CENTER.z, r: MAFI_INFILL_EXCLUSION_RADIUS }, // Chaharrah Mafi hero landmarks
+    { x: COURTHOUSE_POS.x, z: COURTHOUSE_POS.z, r: COURTHOUSE_POS.radius + 4 }, // Urmia Civil Courthouse
     { x: -362.65, z: 196.72, r: 22 }, // Se Gonbad
     { x: -425.31, z: -658.83, r: 38 }, // Jameh Mosque
     { x: -385.40, z: -879.31, r: 22 }, // Velayat Sq
@@ -2098,6 +2211,45 @@ export function buildRealUrmiaCity(
     return false;
   };
 
+  // Rebuild the full Shahid Dastgheib Blvd & Resalat Blvd corridors from real OSM data!
+  const corridorBoxes: SpatialAABB[] = [];
+  const dastgheibResalatGroup = buildDastgheibAndResalatCorridors({
+    data,
+    demY,
+    anisotropy,
+    registerTex,
+    registerMat,
+    addGeo: (g) => {
+      landmarkGeos.add(g);
+      return g;
+    },
+    addCollider: (box) => {
+      corridorBoxes.push(box);
+    },
+    isExcluded: isInExcludedZone,
+    hasRealBuildingNear: (x, z, r) => realBldGrid.queryRadius(x, z, r).length > 0,
+    sharedMats: {
+      brickWarm: warmBrickMat,
+      brickOchre: ochreBrickMat,
+      travertine: creamTravertineMat,
+      stuccoBeige: stuccoBeigeMat,
+      commercialGlass: commercialGlassMat,
+      civic: civicStoneMat,
+      groundShop: groundShopMat,
+      plinthStone: plinthStoneMat,
+      roofBitumen: roofMat,
+      trunk: trunkMat,
+      leafBroad: leafBroadMat,
+      leafPine: leafPineMat,
+    },
+    trunkGeo,
+    broadGeo,
+    pineGeo,
+  });
+  root.add(dastgheibResalatGroup);
+  const corridorBldGrid = new SpatialHashGrid(32);
+  corridorBldGrid.insertMany(corridorBoxes);
+
   // Builds a single dense city chunk on demand!
   const buildChunk = (src: ChunkSource, frameNo: number): BuiltChunk => {
     const group = new THREE.Group();
@@ -2199,7 +2351,7 @@ export function buildRealUrmiaCity(
         const ya = yaBase + yOff;
         const yb = ybBase + yOff;
 
-        const ribbon = buildSegmentRibbon(sax, saz, sbx, sbz, halfW, ya, yb, 0.085, true, sampleRoadY);
+        const ribbon = buildSegmentRibbon(sax, saz, sbx, sbz, halfW, ya, yb, ASPHALT_UV_SCALE, true, sampleRoadY, false, true);
         if (ribbon) push(mat, ribbon);
 
         if (r.bridge) {
@@ -2313,8 +2465,9 @@ export function buildRealUrmiaCity(
             if (placedInfill.some((p) => Math.hypot(p.x - cx, p.z - cz) < p.r + plotR - 1.2)) continue;
             // Skip if touching any real OSM park, parking lot, lake, river, or landmark plaza
             if (isInExcludedZone(cx, cz)) continue;
-            // Skip if touching any real OSM building footprint
+            // Skip if touching any real OSM or rebuilt corridor building footprint
             if (realBldGrid.queryRadius(cx, cz, plotR + 1.5).length > 0) continue;
+            if (corridorBldGrid.queryRadius(cx, cz, plotR + 1.5).length > 0) continue;
 
             // Strict center + 4-corner road & sidewalk clearance check so buildings sit cleanly behind main-street sidewalks!
             const hx = dirX * (bw * 0.46);
@@ -2558,6 +2711,7 @@ export function buildRealUrmiaCity(
       const geo = new THREE.ShapeGeometry(shape);
       geo.rotateX(-Math.PI / 2);
       conformGeometryToDem(geo, 0.045);
+      applyWorldSpaceAsphaltUVs(geo, ASPHALT_UV_SCALE);
       push(parkingLotMat, geo);
     }
 
@@ -2905,41 +3059,114 @@ export function buildRealUrmiaCity(
   };
 
   // Dedicated hero landmarks across Urmia (always loaded!)
-  const allStaticBoxes: SpatialAABB[] = [...realBldBoxes];
+  const allStaticBoxes: SpatialAABB[] = [...realBldBoxes, ...corridorBoxes];
   const wallCollidersForCamera: THREE.Object3D[] = [];
   const signTextures: THREE.Texture[] = [];
 
-  const seGonbad = buildSeGonbadLandmark(-362.65, 196.72, seljukBrickMat, trimMat, turquoiseMat, darkArchMat, poleMat, signTextures);
+  const seGonbad = buildSeGonbadLandmark(-362.65, 196.72, seljukBrickMat, monumentStoneMat, turquoiseMat, darkArchMat, poleMat, signTextures);
   seGonbad.group.position.y = demY(-362.65, 196.72);
   root.add(seGonbad.group);
   allStaticBoxes.push(...seGonbad.colliders);
   wallCollidersForCamera.push(seGonbad.group);
 
-  const jameh = buildJamehMosqueLandmark(-425.31, -658.83, seljukBrickMat, trimMat, turquoiseMat, darkArchMat, goldMat, poleMat, signTextures);
+  const jameh = buildJamehMosqueLandmark(-425.31, -658.83, seljukBrickMat, monumentStoneMat, turquoiseMat, darkArchMat, goldMat, poleMat, signTextures);
   jameh.group.position.y = demY(-425.31, -658.83);
   root.add(jameh.group);
   allStaticBoxes.push(...jameh.colliders);
   wallCollidersForCamera.push(jameh.group);
 
-  const velayat = buildSquareMonument('velayat-sq', -385.40, -879.31, 12.2, 'میدان ولایت فقیه', 'مرکز شهر ارومیه', '#1e3a8a', trimMat, turquoiseMat, parkGrassMat, goldMat, poleMat, signTextures, true);
+  const velayat = buildSquareMonument('velayat-sq', -385.40, -879.31, 12.2, 'میدان ولایت فقیه', 'مرکز شهر ارومیه', '#1e3a8a', monumentStoneMat, turquoiseMat, parkGrassMat, goldMat, poleMat, signTextures, true);
   velayat.group.position.y = demY(-385.40, -879.31);
   root.add(velayat.group);
   allStaticBoxes.push(...velayat.colliders);
 
-  const enghelab = buildSquareMonument('enghelab-sq', -1389.4, 125.2, 14.5, 'میدان انقلاب (ایالت)', 'قلب اداری ارومیه', '#312e81', trimMat, riverWaterMat, parkGrassMat, turquoiseMat, poleMat, signTextures, false);
+  const enghelab = buildSquareMonument('enghelab-sq', -1389.4, 125.2, 14.5, 'میدان انقلاب (ایالت)', 'قلب اداری ارومیه', '#312e81', monumentStoneMat, riverWaterMat, parkGrassMat, turquoiseMat, poleMat, signTextures, false);
   enghelab.group.position.y = demY(-1389.4, 125.2);
   root.add(enghelab.group);
   allStaticBoxes.push(...enghelab.colliders);
 
-  const khayyam = buildSquareMonument('khayyam-sq', -889.3, 282.7, 11.5, 'فلکه خیام ارومیه', 'مرکز پرتردد شهر', '#831843', trimMat, riverWaterMat, parkGrassMat, goldMat, poleMat, signTextures, false);
+  const khayyam = buildSquareMonument('khayyam-sq', -889.3, 282.7, 11.5, 'فلکه خیام ارومیه', 'مرکز پرتردد شهر', '#831843', monumentStoneMat, riverWaterMat, parkGrassMat, goldMat, poleMat, signTextures, false);
   khayyam.group.position.y = demY(-889.3, 282.7);
   root.add(khayyam.group);
   allStaticBoxes.push(...khayyam.colliders);
 
-  const emamHossein = buildSquareMonument('emam-hossein-sq', -1259.1, -460.5, 12.0, 'میدان امام حسین', 'ارومیه واقعی (OSM)', '#0c4a6e', trimMat, riverWaterMat, parkGrassMat, goldMat, poleMat, signTextures, true);
+  const emamHossein = buildSquareMonument('emam-hossein-sq', -1259.1, -460.5, 12.0, 'میدان امام حسین', 'ارومیه واقعی (OSM)', '#0c4a6e', monumentStoneMat, riverWaterMat, parkGrassMat, goldMat, poleMat, signTextures, true);
   emamHossein.group.position.y = demY(-1259.1, -460.5);
   root.add(emamHossein.group);
   allStaticBoxes.push(...emamHossein.colliders);
+
+  // Scattered sculpted cracked slate/limestone boulders along Shahar Chay riverbanks & Zagros foothill edges
+  {
+    const boulderCandidates: { x: number; z: number; s: number; ry: number }[] = [];
+    let bSeed = 88211;
+    const bRand = () => {
+      bSeed = (bSeed * 1664525 + 1013904223) >>> 0;
+      return (bSeed & 0xffff) / 0xffff;
+    };
+    const roadClear = (x: number, z: number, pad: number) => {
+      const near = findNearestUrmiaRoad(data, x, z, 28);
+      if (!near) return true;
+      return near.distance >= getUrmiaRoadHalfWidth(near.road) + pad;
+    };
+
+    // Along real Shahar Chay banks & Qoyun Bridge approaches
+    for (const w of data.waterways) {
+      if (w.pts.length < 2) continue;
+      const step = Math.max(1, Math.floor(w.pts.length / 8));
+      for (let pi = 0; pi < w.pts.length; pi += step) {
+        const pt = w.pts[pi];
+        const next = w.pts[Math.min(w.pts.length - 1, pi + 1)];
+        const tx = next[0] - pt[0];
+        const tz = next[1] - pt[1];
+        const tl = Math.hypot(tx, tz) || 1;
+        const side = bRand() > 0.5 ? 1 : -1;
+        const off = (w.width || 10) * 0.58 + 2.8 + bRand() * 4.5;
+        const bx = pt[0] + (-tz / tl) * off * side;
+        const bz = pt[1] + (tx / tl) * off * side;
+        if (boulderCandidates.length < 44 && roadClear(bx, bz, 3.8)) {
+          boulderCandidates.push({ x: bx, z: bz, s: 0.58 + bRand() * 0.95, ry: bRand() * Math.PI * 2 });
+        }
+      }
+    }
+
+    // Scenic Ellar Baghi park edge & outer western Zagros foothill outcrops
+    const outcropCenters: [number, number, number][] = [
+      [1545, 1005, 1.0], [1550, 1012, 0.72], [1592, 1045, 1.15],
+      [-5440, -1240, 1.2], [-4118, 2555, 1.35], [-4062, 2520, 1.1],
+      [-4820, 820, 2.1], [-5120, 1640, 2.4], [-4650, -2100, 1.9],
+      [-3280, -3420, 2.2], [-2100, 3180, 1.95], [2200, 2400, 2.1],
+    ];
+    for (const [cx, cz, sc] of outcropCenters) {
+      if (roadClear(cx, cz, 4.2)) {
+        boulderCandidates.push({ x: cx, z: cz, s: sc, ry: (cx * 0.03 + cz * 0.05) % 6.28 });
+      }
+    }
+
+    if (boulderCandidates.length > 0) {
+      const urmiaBoulderGeo = createSculptedBoulderGeometry(2.2, 2, 53, 5.6);
+      landmarkGeos.add(urmiaBoulderGeo);
+      const urmiaRocks = new THREE.InstancedMesh(urmiaBoulderGeo, slateBoulderMat, boulderCandidates.length);
+      const bDummy = new THREE.Object3D();
+      const bCol = new THREE.Color();
+      boulderCandidates.forEach((rk, i) => {
+        const gy = demY(rk.x, rk.z);
+        bDummy.position.set(rk.x, gy + rk.s * 0.34, rk.z);
+        bDummy.rotation.set(((i * 19) % 10) * 0.04, rk.ry, ((i * 29) % 10) * 0.04);
+        bDummy.scale.set(rk.s * 1.25, rk.s * 0.82, rk.s * 1.05);
+        bDummy.updateMatrix();
+        urmiaRocks.setMatrixAt(i, bDummy.matrix);
+        const shade = 0.84 + ((i * 37) % 24) / 100;
+        bCol.setRGB(shade * 1.02, shade, shade * 0.96);
+        urmiaRocks.setColorAt(i, bCol);
+      });
+      urmiaRocks.instanceMatrix.needsUpdate = true;
+      if (urmiaRocks.instanceColor) urmiaRocks.instanceColor.needsUpdate = true;
+      urmiaRocks.castShadow = !isSoftwareGl;
+      urmiaRocks.receiveShadow = true;
+      urmiaRocks.computeBoundingSphere();
+      root.add(urmiaRocks);
+    }
+  }
 
   // Welcome & landmark directional overhead signs — cleanly pushed onto non-asphalt curbs & grounded on DEM
   const placeSafeSign = (x: number, z: number, yaw: number, title: string, subtitle: string, bg: string) => {
@@ -3235,6 +3462,7 @@ export function buildRealUrmiaCity(
 
   const dispose = () => {
     clearGisOverlay();
+    asphaltSystem.dispose();
     builtChunks.forEach((ch) => ch.geos.forEach((g) => g.dispose()));
     builtChunks.clear();
     landmarkGeos.forEach((g) => g.dispose());
@@ -3250,6 +3478,7 @@ export function buildRealUrmiaCity(
     colliderGrid,
     wallCollidersForCamera,
     roadMaterial,
+    syncAsphaltWetness: asphaltSystem.syncWetness,
     windowMaterials,
     lampBulbMaterial,
     setCheckpoint,
