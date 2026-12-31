@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import type { CameraMode } from '../types/game';
+import {
+  ACES_FILMIC_GLSL,
+  computeAcesFilmicParams,
+  createAcesUniforms,
+  syncAcesUniforms,
+  type AcesFilmicParams,
+} from './acesToneMapping';
 
 /** Dedicated Three.js render layer reserved for isolating the active player car mask. */
 export const PLAYER_CAR_LAYER = 3;
@@ -240,13 +247,17 @@ export interface CameraMotionBlurController {
     camera: THREE.PerspectiveCamera,
     activeCarRoot: THREE.Object3D | null
   ) => void;
-  /** Direct render path with masked motion blur (used on software WebGL or when Bloom composer is off). */
+  /** Direct render path with HDR emissive bloom and masked motion blur (used on software WebGL or when Bloom composer is off). */
   renderDirect: (
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
     camera: THREE.PerspectiveCamera,
     activeCarRoot: THREE.Object3D | null
   ) => void;
+  /** Syncs direct HDR emissive bloom parameters with time of day, weather, and flame surge. */
+  setBloomParams: (strength: number, radius: number, threshold: number) => void;
+  /** Syncs ACES filmic exposure and color balance parameters identically with the GPU EffectComposer pass. */
+  setAcesParams: (params: AcesFilmicParams) => void;
   resize: (width: number, height: number) => void;
   dispose: () => void;
 }
@@ -318,19 +329,144 @@ export function createCameraMotionBlurController(
   composerPass.uniforms.tCarMask.value = carMaskRT.texture;
   composerPass.uniforms.uTexelSize.value.set(1 / safeW, 1 / safeH);
 
-  // Fullscreen direct-path display quad (applies tone mapping & sRGB output once)
+  // Quarter-resolution separable Gaussian HDR bloom targets (emissive flames, lamps, sunset highlights)
+  const bloomW = Math.max(64, Math.min(isSoftwareGl ? 280 : 480, Math.round(directW * 0.3)));
+  const bloomH = Math.max(36, Math.min(isSoftwareGl ? 158 : 270, Math.round(directH * 0.3)));
+  const bloomRT_A = new THREE.WebGLRenderTarget(bloomW, bloomH, {
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    format: THREE.RGBAFormat,
+    type: THREE.HalfFloatType,
+    depthBuffer: false,
+    stencilBuffer: false,
+  });
+  const bloomRT_B = new THREE.WebGLRenderTarget(bloomW, bloomH, {
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    format: THREE.RGBAFormat,
+    type: THREE.HalfFloatType,
+    depthBuffer: false,
+    stencilBuffer: false,
+  });
+
+  const uBloomStrength = { value: 0.52 };
+  const uBloomRadius = { value: 0.62 };
+  const uBloomThreshold = { value: 0.78 };
+  const uBloomTexel = { value: new THREE.Vector2(1 / bloomW, 1 / bloomH) };
+
+  const bloomExtractScene = new THREE.Scene();
+  const bloomBlurVScene = new THREE.Scene();
+  const bloomBlurHScene = new THREE.Scene();
+
+  const bloomExtractMat = new THREE.ShaderMaterial({
+    uniforms: {
+      tDiffuse: { value: directSceneRT.texture },
+      uThreshold: uBloomThreshold,
+      uTexel: uBloomTexel,
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = vec4(position.xy, 0.0, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D tDiffuse;
+      uniform float uThreshold;
+      uniform vec2 uTexel;
+      varying vec2 vUv;
+
+      vec3 extractBright(vec3 c) {
+        // Reject NaN/Inf/negative specular spikes before extracting bloom glow
+        vec3 safe = vec3(
+          (c.r >= 0.0 && c.r < 64.0) ? c.r : ((c.r >= 64.0) ? 32.0 : 0.0),
+          (c.g >= 0.0 && c.g < 64.0) ? c.g : ((c.g >= 64.0) ? 32.0 : 0.0),
+          (c.b >= 0.0 && c.b < 64.0) ? c.b : ((c.b >= 64.0) ? 32.0 : 0.0)
+        );
+        float lum = max(safe.r, max(safe.g, safe.b));
+        float knee = max(0.08, uThreshold * 0.28);
+        float soft = clamp((lum - uThreshold + knee) / (2.0 * knee), 0.0, 1.0);
+        soft = soft * soft;
+        float weight = max(soft * 0.22, max(0.0, lum - uThreshold) / max(0.001, lum));
+        // Softly compress ultra-extreme peaks so bloom stays creamy rather than clipped
+        return min(safe * weight, vec3(5.0));
+      }
+
+      void main() {
+        // 4-tap box prefilter prevents single-pixel specular/edge aliasing before Gaussian blur!
+        vec2 h = uTexel * 0.65;
+        vec3 sum = extractBright(texture2D(tDiffuse, clamp(vUv + vec2(-h.x, -h.y), 0.0, 1.0)).rgb);
+        sum += extractBright(texture2D(tDiffuse, clamp(vUv + vec2( h.x, -h.y), 0.0, 1.0)).rgb);
+        sum += extractBright(texture2D(tDiffuse, clamp(vUv + vec2(-h.x,  h.y), 0.0, 1.0)).rgb);
+        sum += extractBright(texture2D(tDiffuse, clamp(vUv + vec2( h.x,  h.y), 0.0, 1.0)).rgb);
+        gl_FragColor = vec4(sum * 0.25, 1.0);
+      }
+    `,
+    depthTest: false,
+    depthWrite: false,
+  });
+
+  const makeGaussianBlurMat = (dirX: number, dirY: number, texUniformName: string, tex: THREE.Texture) =>
+    new THREE.ShaderMaterial({
+      uniforms: {
+        [texUniformName]: { value: tex },
+        uRadius: uBloomRadius,
+        uTexel: uBloomTexel,
+        uDir: { value: new THREE.Vector2(dirX, dirY) },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D ${texUniformName};
+        uniform float uRadius;
+        uniform vec2 uTexel;
+        uniform vec2 uDir;
+        varying vec2 vUv;
+        void main() {
+          // Contiguous bilinear Gaussian offsets (zero sparse plaid/dot grid artifacts!)
+          vec2 stepUv = uDir * uTexel * (0.95 + uRadius * 0.85);
+          vec3 sum = texture2D(${texUniformName}, vUv).rgb * 0.227027;
+          sum += texture2D(${texUniformName}, clamp(vUv + stepUv * 1.384615, 0.0, 1.0)).rgb * 0.316216;
+          sum += texture2D(${texUniformName}, clamp(vUv - stepUv * 1.384615, 0.0, 1.0)).rgb * 0.316216;
+          sum += texture2D(${texUniformName}, clamp(vUv + stepUv * 3.230769, 0.0, 1.0)).rgb * 0.070270;
+          sum += texture2D(${texUniformName}, clamp(vUv - stepUv * 3.230769, 0.0, 1.0)).rgb * 0.070270;
+          gl_FragColor = vec4(sum, 1.0);
+        }
+      `,
+      depthTest: false,
+      depthWrite: false,
+    });
+
+  const bloomBlurVMat = makeGaussianBlurMat(0, 1, 'tBloomIn', bloomRT_A.texture);
+  const bloomBlurHMat = makeGaussianBlurMat(1, 0, 'tBloomIn', bloomRT_B.texture);
+
+  // Fullscreen direct-path display quad (masked motion blur + additive HDR bloom + ACES sRGB output)
   const directScene = new THREE.Scene();
   const directCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const directGeo = new THREE.PlaneGeometry(2, 2);
+  bloomExtractScene.add(new THREE.Mesh(directGeo, bloomExtractMat));
+  bloomBlurVScene.add(new THREE.Mesh(directGeo, bloomBlurVMat));
+  bloomBlurHScene.add(new THREE.Mesh(directGeo, bloomBlurHMat));
+
+  const acesUniforms = createAcesUniforms(computeAcesFilmicParams('sunset', 'clear', 0));
   const directMat = new THREE.ShaderMaterial({
     uniforms: {
       tDiffuse: { value: directSceneRT.texture },
+      tBloom: { value: bloomRT_A.texture },
       tCarMask: { value: carMaskRT.texture },
       uFocusUv: { value: new THREE.Vector2(0.5, 0.54) },
       uRadialAmount: { value: 0 },
       uPanVelocity: { value: new THREE.Vector2(0, 0) },
       uTexelSize: { value: new THREE.Vector2(1 / directW, 1 / directH) },
       uProtectCar: { value: 1.0 },
+      uBloomStrength,
+      ...acesUniforms,
     },
     vertexShader: `
       varying vec2 vUv;
@@ -341,14 +477,18 @@ export function createCameraMotionBlurController(
     `,
     fragmentShader: `
       ${MOTION_BLUR_FRAG_CORE}
+      ${ACES_FILMIC_GLSL}
+      uniform sampler2D tBloom;
+      uniform float uBloomStrength;
       void main() {
         float sharp = 0.0;
-        vec3 col = sampleMaskedMotionBlur(sharp);
-        gl_FragColor = vec4(col, 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
+        vec3 col = sanitizeHdrColor(sampleMaskedMotionBlur(sharp));
+        col += sanitizeHdrColor(texture2D(tBloom, vUv).rgb) * uBloomStrength;
+        vec3 mapped = applyAcesFilmicAndGrade(col, vUv);
+        gl_FragColor = vec4(encodeLinearToSrgb(mapped), 1.0);
       }
     `,
+    toneMapped: false, // ACES Filmic RRT+ODT + sRGB encoding applied explicitly above (zero double tone mapping)
     depthTest: false,
     depthWrite: false,
   });
@@ -557,13 +697,24 @@ export function createCameraMotionBlurController(
     renderCarMask(renderer, scene, camera, activeCarRoot);
   };
 
+  const setBloomParams = (strength: number, radius: number, threshold: number) => {
+    uBloomStrength.value = Math.max(0, Math.min(1.5, strength));
+    uBloomRadius.value = Math.max(0.1, Math.min(1.2, radius));
+    uBloomThreshold.value = Math.max(0.2, Math.min(2.0, threshold));
+  };
+
+  const setAcesParams = (params: AcesFilmicParams) => {
+    syncAcesUniforms(directMat.uniforms, params);
+  };
+
   const renderDirect = (
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
     camera: THREE.PerspectiveCamera,
     activeCarRoot: THREE.Object3D | null
   ) => {
-    if (!isActive) {
+    const wantBloom = uBloomStrength.value > 0.01;
+    if (!isActive && !wantBloom) {
       renderer.render(scene, camera);
       return;
     }
@@ -574,27 +725,55 @@ export function createCameraMotionBlurController(
       if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) {
         directSupportsHalfFloat = false;
         directSceneRT.texture.type = THREE.UnsignedByteType;
+        bloomRT_A.texture.type = THREE.UnsignedByteType;
+        bloomRT_B.texture.type = THREE.UnsignedByteType;
         directSceneRT.dispose();
+        bloomRT_A.dispose();
+        bloomRT_B.dispose();
       }
     }
 
-    renderCarMask(renderer, scene, camera, activeCarRoot);
+    // Only run the player-car mask pass when motion blur is actively streaking
+    if (isActive) {
+      renderCarMask(renderer, scene, camera, activeCarRoot);
+    }
 
     const prevTarget = renderer.getRenderTarget();
     const prevToneMapping = renderer.toneMapping;
+    const prevAutoClear = renderer.autoClear;
     try {
-      // Keep linear HDR inside offscreen target; displayMat applies ACES + sRGB once on output
+      // Capture linear HDR scene once; displayMat composites bloom + ACES + sRGB once on output
       if (directSupportsHalfFloat) {
         renderer.toneMapping = THREE.NoToneMapping;
       }
+      renderer.autoClear = true;
       renderer.setRenderTarget(directSceneRT);
       renderer.clear(true, true, false);
       renderer.render(scene, camera);
+
+      if (wantBloom) {
+        // 4-tap prefilter extract -> symmetric V/H/V/H bilinear Gaussian blur iterations (ends in bloomRT_A)
+        renderer.setRenderTarget(bloomRT_A);
+        renderer.render(bloomExtractScene, directCam);
+        bloomBlurVMat.uniforms.tBloomIn.value = bloomRT_A.texture;
+        renderer.setRenderTarget(bloomRT_B);
+        renderer.render(bloomBlurVScene, directCam);
+        bloomBlurHMat.uniforms.tBloomIn.value = bloomRT_B.texture;
+        renderer.setRenderTarget(bloomRT_A);
+        renderer.render(bloomBlurHScene, directCam);
+        bloomBlurVMat.uniforms.tBloomIn.value = bloomRT_A.texture;
+        renderer.setRenderTarget(bloomRT_B);
+        renderer.render(bloomBlurVScene, directCam);
+        bloomBlurHMat.uniforms.tBloomIn.value = bloomRT_B.texture;
+        renderer.setRenderTarget(bloomRT_A);
+        renderer.render(bloomBlurHScene, directCam);
+      }
 
       renderer.toneMapping = prevToneMapping;
       renderer.setRenderTarget(null);
       renderer.render(directScene, directCam);
     } finally {
+      renderer.autoClear = prevAutoClear;
       renderer.toneMapping = prevToneMapping;
       renderer.setRenderTarget(prevTarget);
     }
@@ -611,6 +790,12 @@ export function createCameraMotionBlurController(
     const dh = isSoftwareGl ? Math.min(540, rh) : rh;
     directSceneRT.setSize(dw, dh);
 
+    const bw = Math.max(64, Math.min(isSoftwareGl ? 280 : 480, Math.round(dw * 0.3)));
+    const bh = Math.max(36, Math.min(isSoftwareGl ? 158 : 270, Math.round(dh * 0.3)));
+    bloomRT_A.setSize(bw, bh);
+    bloomRT_B.setSize(bw, bh);
+    uBloomTexel.value.set(1 / bw, 1 / bh);
+
     composerPass.uniforms.uTexelSize.value.set(1 / rw, 1 / rh);
     directMat.uniforms.uTexelSize.value.set(1 / dw, 1 / dh);
   };
@@ -622,8 +807,13 @@ export function createCameraMotionBlurController(
     }
     carMaskRT.dispose();
     directSceneRT.dispose();
+    bloomRT_A.dispose();
+    bloomRT_B.dispose();
     maskWhiteMat.dispose();
     directGeo.dispose();
+    bloomExtractMat.dispose();
+    bloomBlurVMat.dispose();
+    bloomBlurHMat.dispose();
     directMat.dispose();
     composerPass.dispose();
   };
@@ -636,6 +826,8 @@ export function createCameraMotionBlurController(
     update,
     prepareMask,
     renderDirect,
+    setBloomParams,
+    setAcesParams,
     resize,
     dispose,
   };

@@ -1,12 +1,17 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import type { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { CourtyardAudio } from '../audio/carAudio';
 import type { MinimapTelemetry } from '../components/Minimap';
 import { PhysicsDebugVisualizer } from '../physics/physicsDebug';
 import { RapierPropWorld, WORLD_DYNAMIC_PROPS } from '../physics/rapierWorld';
+import {
+  computeAcesFilmicParams,
+  createAcesFilmicShaderPass,
+  syncAcesUniforms,
+} from '../scene/acesToneMapping';
 import { computePuddleWeatherParams } from '../scene/asphaltSystem';
 import { buildCourtyard } from '../scene/buildCourtyard';
 import {
@@ -14,6 +19,11 @@ import {
   createEnvironmentEffects,
   createOutdoorEnvironmentTexture,
 } from '../scene/environmentEffects';
+import {
+  computeBloomParams,
+  createExhaustFlameRig,
+  type ExhaustFlameRig,
+} from '../scene/exhaustFlames';
 import {
   createCameraMotionBlurController,
   type CameraMotionBlurController,
@@ -227,6 +237,7 @@ export class GameEngine {
 
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
+  private acesPass: ShaderPass | null = null;
   private usePostProcessing = false;
 
   private readonly courtyard;
@@ -238,6 +249,7 @@ export class GameEngine {
   private readonly envEffects;
   private readonly planarReflection: PlanarRoadReflectionController;
   private readonly motionBlur: CameraMotionBlurController;
+  private readonly exhaustFlames: ExhaustFlameRig;
   private readonly audio = new CourtyardAudio();
   private readonly rapierWorld: RapierPropWorld;
   private readonly physicsDebugVis: PhysicsDebugVisualizer;
@@ -469,14 +481,18 @@ export class GameEngine {
     // Real-time masked camera motion blur keeping the active player car razor sharp
     this.motionBlur = createCameraMotionBlurController(this.isSoftwareGl, w, h);
 
-    // Optional GPU Post-Processing (Bloom + Masked Motion Blur + ACES Output)
+    // Multi-layer HDR emissive exhaust flames & ember sparks attached to the active car
+    this.exhaustFlames = createExhaustFlameRig();
+
+    // Optional GPU Post-Processing (HDR Bloom + Masked Motion Blur + ACES Filmic Tone Mapping & Color Balance)
     if (!this.isSoftwareGl) {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.24, 0.35, 0.92);
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.48, 0.62, 0.78);
       this.composer.addPass(this.bloomPass);
       this.composer.addPass(this.motionBlur.composerPass);
-      this.composer.addPass(new OutputPass());
+      this.acesPass = createAcesFilmicShaderPass(computeAcesFilmicParams(this.timeOfDay, this.weather, 0));
+      this.composer.addPass(this.acesPass);
     }
 
     // Fast two-phase GLB vehicle loading + Real Urmia OpenStreetMap GIS & DEM elevation in parallel
@@ -1711,7 +1727,34 @@ export class GameEngine {
       this.emitHudIfChanged(activeFocusX, activeFocusZ, activeWp?.label ?? '', activeRegion);
     }
 
-    // Real-time planar reflection pass mirroring cars, buildings, and sky onto wet road puddles
+    // Update HDR emissive exhaust flames BEFORE planar reflection so wet puddles mirror the glow!
+    const activeCarRoot = this.vehicleRigs[this.world.activeVehicleIndex]?.root ?? null;
+    const activeVehicleId = this.world.vehicles[this.world.activeVehicleIndex]?.vehicleId ?? this.world.car.vehicleId;
+    this.exhaustFlames.attachToVehicle(activeVehicleId, activeCarRoot);
+    const flameState = this.exhaustFlames.update(dt, {
+      speedMs: this.world.mode === 'car' ? this.world.car.speed : 0,
+      throttle: this.world.mode === 'car' ? Math.max(0, this.world.car.throttle) : 0,
+      braking: Boolean(this.world.car.braking),
+      driftSlip: this.world.mode === 'car' ? this.world.car.driftSlip : 0,
+      elapsed: this.elapsed,
+    });
+    const bloomParams = computeBloomParams(this.timeOfDay, this.weather, flameState.intensity);
+    if (this.bloomPass) {
+      this.bloomPass.strength = bloomParams.strength;
+      this.bloomPass.radius = bloomParams.radius;
+      this.bloomPass.threshold = bloomParams.threshold;
+    }
+    this.motionBlur.setBloomParams(bloomParams.strength, bloomParams.radius, bloomParams.threshold);
+
+    // Sync unified ACES Filmic tone mapping & light/color balance across GPU and software WebGL paths
+    const acesParams = computeAcesFilmicParams(this.timeOfDay, this.weather, flameState.intensity);
+    this.renderer.toneMappingExposure = acesParams.exposure;
+    if (this.acesPass) {
+      syncAcesUniforms(this.acesPass.uniforms, acesParams);
+    }
+    this.motionBlur.setAcesParams(acesParams);
+
+    // Real-time planar reflection pass mirroring cars, flames, buildings, and sky onto wet road puddles
     const activeRoadWorld = this.worldMapMode === 'urmia' && this.realUrmia ? this.realUrmia : this.openWorld;
     const planarState = this.planarReflection.render(
       this.renderer,
@@ -1725,7 +1768,6 @@ export class GameEngine {
     activeRoadWorld.setPlanarReflection(planarState);
 
     // Masked camera motion blur (keeps active player car silhouette razor sharp)
-    const activeCarRoot = this.vehicleRigs[this.world.activeVehicleIndex]?.root ?? null;
     this.camera.updateMatrixWorld();
     this.motionBlur.update(
       dt,
@@ -2092,6 +2134,7 @@ export class GameEngine {
     this.envEffects.dispose();
     this.planarReflection.dispose();
     this.motionBlur.dispose();
+    this.exhaustFlames.dispose();
     this.audio.dispose();
     this.composer?.dispose();
     if (this.scene.environment) {

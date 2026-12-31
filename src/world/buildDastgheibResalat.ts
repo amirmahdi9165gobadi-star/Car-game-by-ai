@@ -734,29 +734,15 @@ export function buildDastgheibAndResalatCorridors(opts: DastgheibResalatOptions)
       const nz = dirX;
       const yaw = Math.atan2(dirX, dirZ);
 
-      // Green-and-white outer curb borders on sidewalk edge (skip median side on one-way pairs!)
+      // Outer green-and-white curbstones are now built by the unified intersection-clipped 3D curbstone engine
+      // in buildRealUrmiaCity.ts so curbs never cut straight across cross-streets or double-overlap.
       for (const side of [-1, 1]) {
-        const curbOut = hw + 0.12;
         const midTestX = (ax + bx) * 0.5 + nx * side * (hw + 2.2);
         const midTestZ = (az + bz) * 0.5 + nz * side * (hw + 2.2);
         const nearCheck = findNearestUrmiaRoad(data, midTestX, midTestZ, 28);
-        // Only paint outer curb on the true sidewalk edge (not facing opposite carriageway!)
         if (nearCheck && nearCheck.road.id !== r.id && nearCheck.distance < getUrmiaRoadHalfWidth(nearCheck.road) + 2.5) {
           continue;
         }
-        const curbStrip = new THREE.BoxGeometry(0.26, 0.16, segLen);
-        curbStrip.translate(0, 0.08, 0);
-        const ya = demY(ax + nx * side * curbOut, az + nz * side * curbOut);
-        const yb = demY(bx + nx * side * curbOut, bz + nz * side * curbOut);
-        const pitch = -Math.atan2(yb - ya, segLen);
-        curbStrip.rotateX(pitch);
-        curbStrip.rotateY(yaw);
-        curbStrip.translate(
-          (ax + bx) * 0.5 + nx * side * curbOut,
-          (ya + yb) * 0.5 + 0.03,
-          (az + bz) * 0.5 + nz * side * curbOut
-        );
-        push(curbStripeMat, curbStrip);
 
         // Sidewalk plane trees (چنار) + utility poles spaced cleanly along sidewalk strip
         const treeStep = 24;

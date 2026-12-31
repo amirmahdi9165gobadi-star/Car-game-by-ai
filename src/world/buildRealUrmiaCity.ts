@@ -81,6 +81,18 @@ import {
   buildDastgheibAndResalatCorridors,
   COURTHOUSE_POS,
 } from './buildDastgheibResalat';
+import {
+  RoadSegmentSpatialIndex,
+  buildCornerCurbReturnGeometry,
+  buildIntersectionCrosswalkAndStopLine,
+  buildMunicipalCurbTexture,
+  buildRaisedCurbstoneSegment,
+  computeIntersectionCornerReturns,
+  computeUnblockedCurbSpans,
+  detectRoadIntersections,
+  getLocalRoadTangent,
+  type RoadIntersection,
+} from './roadIntersectionSystem';
 
 export interface RealUrmiaCityRig {
   root: THREE.Group;
@@ -157,6 +169,7 @@ interface ChunkSource {
   signals: [number, number][];
   crossings: [number, number][];
   busStops: [number, number][];
+  intersections: RoadIntersection[];
 }
 
 interface BuiltChunk {
@@ -395,7 +408,8 @@ function buildGutterAORibbons(
   ya: number,
   yb: number,
   aoWidth = 0.68,
-  sampleY?: (x: number, z: number) => number
+  sampleY?: (x: number, z: number) => number,
+  onlySide?: -1 | 1
 ): THREE.BufferGeometry | null {
   const dx = bx - ax;
   const dz = bz - az;
@@ -408,7 +422,8 @@ function buildGutterAORibbons(
   const uvs: number[] = [];
   const u1 = segLen * 0.25;
 
-  for (const side of [-1, 1]) {
+  const sides: readonly (-1 | 1)[] = onlySide !== undefined ? [onlySide] : [-1, 1];
+  for (const side of sides) {
     const outer = halfWidth + 0.015; // Flush against curb face
     const inner = Math.max(0.2, outer - aoWidth); // Feather inward toward road center
     const x0 = ax + px * side * outer, z0 = az + pz * side * outer;
@@ -419,10 +434,15 @@ function buildGutterAORibbons(
     const y1 = (sampleY ? sampleY(x1, z1) : ya) + 0.014;
     const y2 = (sampleY ? sampleY(x2, z2) : yb) + 0.014;
     const y3 = (sampleY ? sampleY(x3, z3) : yb) + 0.014;
-    positions.push(x0, y0, z0, x2, y2, z2, x1, y1, z1, x1, y1, z1, x2, y2, z2, x3, y3, z3);
+    const crossY = (z2 - z0) * (x1 - x0) - (x2 - x0) * (z1 - z0);
+    if (crossY >= 0) {
+      positions.push(x0, y0, z0, x2, y2, z2, x1, y1, z1, x1, y1, z1, x2, y2, z2, x3, y3, z3);
+      uvs.push(0, 0, u1, 0, 0, 1, 0, 1, u1, 0, u1, 1);
+    } else {
+      positions.push(x0, y0, z0, x1, y1, z1, x2, y2, z2, x1, y1, z1, x3, y3, z3, x2, y2, z2);
+      uvs.push(0, 0, 0, 1, u1, 0, 0, 1, u1, 1, u1, 0);
+    }
     normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
-    // v=0 at curb seam (darkest), v=1 feathered into asphalt
-    uvs.push(0, 0, u1, 0, 0, 1, 0, 1, u1, 0, u1, 1);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -1473,12 +1493,24 @@ export function buildRealUrmiaCity(
       normalMap: sidewalkPbr.normalMap,
       roughness: 0.88,
       metalness: 0.0,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
     })
   );
   const curbMat = attachGutterEdgeAO(
     registerMat(new THREE.MeshStandardMaterial({ color: 0xcbc3b6, roughness: 0.86, metalness: 0.0 })),
     { minAo: 0.52, fadeUv: 0.58, variantId: 'urmia-curb' }
+  );
+  const municipalCurbTex = registerTex(buildMunicipalCurbTexture(anisotropy));
+  const municipalCurbMat = registerMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: municipalCurbTex,
+      roughness: 0.84,
+      metalness: 0.0,
+    })
+  );
+  const curbTopMat = registerMat(
+    new THREE.MeshStandardMaterial({ color: 0xd9d3c8, roughness: 0.88, metalness: 0.0 })
   );
   const gutterAoMat = registerMat(createCornerGradientAOMaterial(0.56, anisotropy));
   const parkedCarAoTex = registerTex(createVehicleContactAOTexture('car', anisotropy));
@@ -2133,6 +2165,7 @@ export function buildRealUrmiaCity(
         signals: [],
         crossings: [],
         busStops: [],
+        intersections: [],
       };
       chunkSources.set(key, s);
     }
@@ -2197,6 +2230,19 @@ export function buildRealUrmiaCity(
   for (const s of data.signals) ensureSource(s[0], s[1]).signals.push(s);
   for (const c of data.crossings || []) ensureSource(c[0], c[1]).crossings.push(c);
   for (const bs of data.busStops || []) ensureSource(bs[0], bs[1]).busStops.push(bs);
+
+  // Build spatial road index + real road-graph intersections once for clean curbing & 4-way junctions
+  const roadSpatialIndex = new RoadSegmentSpatialIndex(data.roads);
+  const allIntersections = detectRoadIntersections(data);
+  for (const ix of allIntersections) {
+    ensureSource(ix.x, ix.z).intersections.push(ix);
+  }
+  const hasRealIntersectionNear = (px: number, pz: number, radius: number): boolean => {
+    for (const ix of allIntersections) {
+      if (Math.hypot(ix.x - px, ix.z - pz) < radius) return true;
+    }
+    return false;
+  };
 
   const chooseFacadeMat = (b: UrmiaBuilding): THREE.Material => {
     switch (b.archetype) {
@@ -2381,24 +2427,161 @@ export function buildRealUrmiaCity(
         const ya = yaBase + yOff;
         const yb = ybBase + yOff;
 
-        const ribbon = buildSegmentRibbon(sax, saz, sbx, sbz, halfW, ya, yb, ASPHALT_UV_SCALE, true, sampleRoadY, false, true);
+        const ribbon = buildSegmentRibbon(
+          sax,
+          saz,
+          sbx,
+          sbz,
+          halfW,
+          ya,
+          yb,
+          ASPHALT_UV_SCALE,
+          k === 0 || k === subSteps - 1,
+          sampleRoadY,
+          false,
+          true
+        );
         if (ribbon) push(mat, ribbon);
 
         if (r.bridge) {
           const parapets = buildBridgeParapets(sax, saz, sbx, sbz, halfW, ya, yb);
           if (parapets) push(curbMat, parapets);
         }
-        if (swAdd > 0 && !r.bridge) {
-          const sw = buildSegmentRibbon(sax, saz, sbx, sbz, halfW + swAdd, yaBase + 0.048, ybBase + 0.048, 0.25, false, sampleSwY, true);
-          if (sw) push(sidewalkMat, sw);
-          if (isMajor || isCollector) {
-            const curb = buildCurbStrips(sax, saz, sbx, sbz, halfW, yaBase + 0.058, ybBase + 0.058, 0.28, sampleCurbY);
-            if (curb) push(curbMat, curb);
-            const gutterAo = buildGutterAORibbons(sax, saz, sbx, sbz, halfW, ya, yb, 0.72, sampleRoadY);
-            if (gutterAo) push(gutterAoMat, gutterAo);
+
+        const subLen = Math.hypot(sbx - sax, sbz - saz);
+        if (swAdd > 0 && !r.bridge && !r.roundabout && subLen >= 0.8) {
+          const sDirX = (sbx - sax) / subLen;
+          const sDirZ = (sbz - saz) / subLen;
+          const curbH = isMajor || isCollector ? 0.165 : 0.132;
+          const curbW = isMajor || isCollector ? 0.28 : 0.22;
+          const swTopOffset = yOff + curbH - 0.015; // Sits flush with raised 3D curb top, NEVER buried under asphalt!
+          const sideRoadY = (px: number, pz: number) => demY(px, pz) + yOff;
+          const swYAt = (px: number, pz: number) => demY(px, pz) + swTopOffset;
+          const sideCurbMat = isMajor || isCollector ? municipalCurbMat : curbTopMat;
+
+          for (const side of [-1, 1] as const) {
+            const perpX = -sDirZ * side;
+            const perpZ = sDirX * side;
+            const spans = computeUnblockedCurbSpans(
+              sax,
+              saz,
+              sbx,
+              sbz,
+              halfW,
+              side,
+              r.id,
+              roadSpatialIndex,
+              1.0,
+              0.72,
+              0
+            );
+            for (const sp of spans) {
+              const p0x = sax + sDirX * sp.d0;
+              const p0z = saz + sDirZ * sp.d0;
+              const p1x = sax + sDirX * sp.d1;
+              const p1z = saz + sDirZ * sp.d1;
+
+              // 1) Raised 3D beveled curbstone (vertical green-white municipal bands on boulevards/collectors)
+              const curbSeg = buildRaisedCurbstoneSegment(
+                p0x + perpX * (halfW + 0.01),
+                p0z + perpZ * (halfW + 0.01),
+                p1x + perpX * (halfW + 0.01),
+                p1z + perpZ * (halfW + 0.01),
+                perpX,
+                perpZ,
+                curbW,
+                curbH,
+                sideRoadY,
+                0.09
+              );
+              if (curbSeg) {
+                push(sideCurbMat, curbSeg.sideGeo);
+                push(curbTopMat, curbSeg.topGeo);
+              }
+
+              // 2) Raised paver sidewalk strictly OUTSIDE the curbstone (never overlapping road asphalt!)
+              const swIn = halfW + curbW + 0.005;
+              const swOut = halfW + swAdd;
+              if (swOut > swIn + 0.25) {
+                const i0x = p0x + perpX * swIn, i0z = p0z + perpZ * swIn;
+                const o0x = p0x + perpX * swOut, o0z = p0z + perpZ * swOut;
+                const i1x = p1x + perpX * swIn, i1z = p1z + perpZ * swIn;
+                const o1x = p1x + perpX * swOut, o1z = p1z + perpZ * swOut;
+                const yi0 = swYAt(i0x, i0z), yo0 = swYAt(o0x, o0z);
+                const yi1 = swYAt(i1x, i1z), yo1 = swYAt(o1x, o1z);
+                const swGeo = new THREE.BufferGeometry();
+                // Guarantee upward (+Y) CCW winding: crossY of (i1 - i0) x (o0 - i0) must be >= 0
+                const swCrossY = (i1z - i0z) * (o0x - i0x) - (i1x - i0x) * (o0z - i0z);
+                const uvU = (swOut - swIn) * 0.25;
+                const uvV = (sp.d1 - sp.d0) * 0.25;
+                if (swCrossY >= 0) {
+                  swGeo.setAttribute(
+                    'position',
+                    new THREE.Float32BufferAttribute(
+                      [i0x, yi0, i0z, i1x, yi1, i1z, o0x, yo0, o0z, o0x, yo0, o0z, i1x, yi1, i1z, o1x, yo1, o1z],
+                      3
+                    )
+                  );
+                  swGeo.setAttribute(
+                    'uv',
+                    new THREE.Float32BufferAttribute([0, 0, 0, uvV, uvU, 0, uvU, 0, 0, uvV, uvU, uvV], 2)
+                  );
+                } else {
+                  swGeo.setAttribute(
+                    'position',
+                    new THREE.Float32BufferAttribute(
+                      [i0x, yi0, i0z, o0x, yo0, o0z, i1x, yi1, i1z, o0x, yo0, o0z, o1x, yo1, o1z, i1x, yi1, i1z],
+                      3
+                    )
+                  );
+                  swGeo.setAttribute(
+                    'uv',
+                    new THREE.Float32BufferAttribute([0, 0, uvU, 0, 0, uvV, uvU, 0, uvU, uvV, 0, uvV], 2)
+                  );
+                }
+                swGeo.setAttribute(
+                  'normal',
+                  new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0], 3)
+                );
+                push(sidewalkMat, swGeo);
+              }
+
+              // 3) Soft gutter contact AO right against the raised curb face (only on this unblocked side!)
+              if (isMajor || isCollector) {
+                const gAo = buildGutterAORibbons(
+                  p0x,
+                  p0z,
+                  p1x,
+                  p1z,
+                  halfW,
+                  sideRoadY(p0x, p0z),
+                  sideRoadY(p1x, p1z),
+                  0.68,
+                  sideRoadY,
+                  side
+                );
+                if (gAo) push(gutterAoMat, gAo);
+              }
+
+              // 4) Crisp white solid shoulder edge line on major avenues & boulevards
+              if (isMajor && halfW >= 4.0 && sp.d1 - sp.d0 >= 4.0) {
+                const edgeOff = side * (halfW - 0.34);
+                const edgeLine = buildSegmentSolidLine(
+                  p0x,
+                  p0z,
+                  p1x,
+                  p1z,
+                  sideRoadY(p0x, p0z) + 0.019,
+                  sideRoadY(p1x, p1z) + 0.019,
+                  0.055,
+                  edgeOff
+                );
+                if (edgeLine) push(laneMarkMat, edgeLine);
+              }
+            }
           }
         }
-        const subLen = Math.hypot(sbx - sax, sbz - saz);
+
         if (!r.oneway && !r.roundabout && halfW >= 5.2 && subLen >= 10) {
           const yL = buildSegmentSolidLine(sax, saz, sbx, sbz, ya + 0.019, yb + 0.019, 0.075, -0.17);
           const yR = buildSegmentSolidLine(sax, saz, sbx, sbz, ya + 0.019, yb + 0.019, 0.075, 0.17);
@@ -2772,19 +2955,111 @@ export function buildRealUrmiaCity(
       }
     }
 
-    // 7. Real Zebra Crosswalks
+    // 7. Real Road Intersections: Rounded 3D Corner Curb Returns, Sidewalk Fillets, Junction Aprons, Crosswalks & Stop Lines
+    for (const ix of src.intersections) {
+      const ixRoadY = (px: number, pz: number) => demY(px, pz) + ix.elevation;
+
+      // 7a) Seamless unified asphalt intersection apron matching surrounding road grade
+      const apronR = Math.max(4.4, ix.throatRadius - 0.8);
+      const apronSegs = 12;
+      const aPos: number[] = [];
+      const aNrm: number[] = [];
+      const aUv: number[] = [];
+      const cy = ixRoadY(ix.x, ix.z) + 0.004;
+      for (let s = 0; s < apronSegs; s++) {
+        const a0 = (s / apronSegs) * Math.PI * 2;
+        const a1 = ((s + 1) / apronSegs) * Math.PI * 2;
+        const x1 = ix.x + Math.cos(a1) * apronR;
+        const z1 = ix.z + Math.sin(a1) * apronR;
+        const x0 = ix.x + Math.cos(a0) * apronR;
+        const z0 = ix.z + Math.sin(a0) * apronR;
+        const y1 = ixRoadY(x1, z1) + 0.004;
+        const y0 = ixRoadY(x0, z0) + 0.004;
+        aPos.push(ix.x, cy, ix.z, x1, y1, z1, x0, y0, z0);
+        aNrm.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+        const [cu, cv] = computeWorldSpaceAsphaltUV(ix.x, ix.z, ASPHALT_UV_SCALE);
+        const [u1, v1] = computeWorldSpaceAsphaltUV(x1, z1, ASPHALT_UV_SCALE);
+        const [u0, v0] = computeWorldSpaceAsphaltUV(x0, z0, ASPHALT_UV_SCALE);
+        aUv.push(cu, cv, u1, v1, u0, v0);
+      }
+      const apronGeo = new THREE.BufferGeometry();
+      apronGeo.setAttribute('position', new THREE.Float32BufferAttribute(aPos, 3));
+      apronGeo.setAttribute('normal', new THREE.Float32BufferAttribute(aNrm, 3));
+      apronGeo.setAttribute('uv', new THREE.Float32BufferAttribute(aUv, 2));
+      push(roadMaterial, apronGeo);
+
+      // 7b) Curved 3D corner curb-return arcs & corner sidewalk fillets
+      const corners = computeIntersectionCornerReturns(ix, 6);
+      for (const arc of corners) {
+        const ret = buildCornerCurbReturnGeometry(
+          arc,
+          ix.x,
+          ix.z,
+          ixRoadY,
+          arc.striped ? 0.28 : 0.22,
+          arc.striped ? 0.165 : 0.132
+        );
+        if (ret.sideGeo) push(arc.striped ? municipalCurbMat : curbTopMat, ret.sideGeo);
+        if (ret.topGeo) push(curbTopMat, ret.topGeo);
+        if (ret.apronGeo) push(sidewalkMat, ret.apronGeo);
+      }
+
+      // 7c) Perpendicular zebra crosswalks + right-hand stop lines on major/collector intersections
+      if (ix.hasMajorArm || ix.isSignalized) {
+        for (const arm of ix.arms) {
+          if (!arm.isMajor && !arm.isCollector) continue;
+          const xw = buildIntersectionCrosswalkAndStopLine(ix, arm, ixRoadY, ix.isSignalized);
+          push(laneMarkMat, xw.zebraGeo);
+          if (xw.stopGeo) push(laneMarkMat, xw.stopGeo);
+        }
+      }
+
+      // 7d) Oriented 3-light cantilever traffic signals on corner fillets facing oncoming traffic
+      if (ix.isSignalized) {
+        const sigArms = ix.arms.filter((a) => a.hasInboundLane && (a.isMajor || a.isCollector)).slice(0, 4);
+        for (const arm of sigArms) {
+          // Place on the approaching right-hand corner fillet (Iran RHT: +dirZ, -dirX)
+          // Local -X then extends directly inward over the approaching lane while +Z lamps face traffic!
+          const cornerPerpX = arm.dirZ;
+          const cornerPerpZ = -arm.dirX;
+          const distAlong = Math.max(4.8, ix.throatRadius + 0.4);
+          const distOut = arm.halfWidth + 1.15;
+          const px = ix.x + arm.dirX * distAlong + cornerPerpX * distOut;
+          const pz = ix.z + arm.dirZ * distAlong + cornerPerpZ * distOut;
+          const sg = new THREE.Group();
+          sg.position.set(px, demY(px, pz) + ix.elevation + 0.12, pz);
+          const pole = new THREE.Mesh(sigPoleGeo, poleMat);
+          pole.position.y = 2.75;
+          const armMesh = new THREE.Mesh(sigArmGeo, poleMat);
+          armMesh.position.set(-1.6, 5.25, 0);
+          const housing = new THREE.Mesh(sigBoxGeo, sigBackplateMat);
+          housing.position.set(-2.6, 5.0, 0);
+          const rLamp = new THREE.Mesh(sigLightGeo, sigRedMat);
+          rLamp.position.set(-2.6, 5.43, 0.17);
+          const aLamp = new THREE.Mesh(sigLightGeo, sigAmberMat);
+          aLamp.position.set(-2.6, 5.0, 0.17);
+          const gLamp = new THREE.Mesh(sigLightGeo, sigGreenMat);
+          gLamp.position.set(-2.6, 4.57, 0.17);
+          sg.add(pole, armMesh, housing, rLamp, aLamp, gLamp);
+          // Rotate pole so lamps face directly toward cars approaching from +arm.dir!
+          sg.rotation.y = Math.atan2(arm.dirX, arm.dirZ);
+          group.add(sg);
+        }
+      }
+    }
+
+    // 7e. Remaining standalone OSM Zebra Crosswalks (fixed with exact local road tangent!)
     for (const [cx, cz] of src.crossings) {
+      if (hasRealIntersectionNear(cx, cz, 16)) continue;
       const near = findNearestUrmiaRoad(data, cx, cz, 25);
       if (!near || near.road.roundabout) continue;
-      const pts = near.road.pts;
-      let yaw = 0;
-      if (pts.length >= 2) yaw = Math.atan2(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]);
+      const tan = getLocalRoadTangent(near.road.pts, cx, cz);
       const zebra = buildZebraCrosswalk(
-        near.snappedX,
-        near.snappedZ,
+        tan.snappedX,
+        tan.snappedZ,
         getRoadHalfWidth(near.road) * 2,
-        yaw,
-        demY(near.snappedX, near.snappedZ) + getRoadElevation(near.road) + 0.021
+        tan.yaw,
+        demY(tan.snappedX, tan.snappedZ) + getRoadElevation(near.road) + 0.022
       );
       push(laneMarkMat, zebra);
     }
@@ -2990,37 +3265,36 @@ export function buildRealUrmiaCity(
       group.add(lp, la, lb);
     }
 
-    // Cantilever 3-light traffic signals at intersections
-    src.signals.forEach(([sx, sz], idx) => {
+    // Remaining isolated OSM traffic signals (properly aligned to road tangent; junctions already have 4-corner signals!)
+    src.signals.forEach(([sx, sz]) => {
+      if (hasRealIntersectionNear(sx, sz, 28)) return;
+      const near = findNearestUrmiaRoad(data, sx, sz, 35);
       let px = sx + 8.5;
       let pz = sz + 8.5;
-      const dirs: [number, number][] = [[1, 1], [-1, 1], [1, -1], [-1, -1], [1.4, 0], [-1.4, 0]];
-      for (const [dx, dz] of dirs) {
-        const tx = sx + dx * 9.5;
-        const tz = sz + dz * 9.5;
-        const near = findNearestUrmiaRoad(data, tx, tz, 40);
-        if (!near || near.distance >= getRoadHalfWidth(near.road) + 0.85) {
-          px = tx;
-          pz = tz;
-          break;
-        }
+      let sigYaw = 0;
+      if (near && !near.road.roundabout) {
+        const tan = getLocalRoadTangent(near.road.pts, sx, sz);
+        const side = 1;
+        px = tan.snappedX + (-tan.dirZ * side) * (getRoadHalfWidth(near.road) + 1.15);
+        pz = tan.snappedZ + (tan.dirX * side) * (getRoadHalfWidth(near.road) + 1.15);
+        sigYaw = tan.yaw;
       }
       const sg = new THREE.Group();
-      sg.position.set(px, demY(px, pz), pz);
+      sg.position.set(px, demY(px, pz) + 0.14, pz);
       const pole = new THREE.Mesh(sigPoleGeo, poleMat);
-      pole.position.y = 2.7;
+      pole.position.y = 2.75;
       const arm = new THREE.Mesh(sigArmGeo, poleMat);
-      arm.position.set(-1.6, 5.2, 0);
+      arm.position.set(-1.6, 5.25, 0);
       const housing = new THREE.Mesh(sigBoxGeo, sigBackplateMat);
-      housing.position.set(-2.6, 4.95, 0);
+      housing.position.set(-2.6, 5.0, 0);
       const rLamp = new THREE.Mesh(sigLightGeo, sigRedMat);
-      rLamp.position.set(-2.6, 5.38, 0.17);
+      rLamp.position.set(-2.6, 5.43, 0.17);
       const aLamp = new THREE.Mesh(sigLightGeo, sigAmberMat);
-      aLamp.position.set(-2.6, 4.95, 0.17);
+      aLamp.position.set(-2.6, 5.0, 0.17);
       const gLamp = new THREE.Mesh(sigLightGeo, sigGreenMat);
-      gLamp.position.set(-2.6, 4.52, 0.17);
+      gLamp.position.set(-2.6, 4.57, 0.17);
       sg.add(pole, arm, housing, rLamp, aLamp, gLamp);
-      sg.rotation.y = (idx % 2) * Math.PI * 0.5;
+      sg.rotation.y = sigYaw;
       group.add(sg);
     });
 
