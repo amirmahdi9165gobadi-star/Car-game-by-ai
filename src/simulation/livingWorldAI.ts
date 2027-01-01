@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { SpatialAABB, SpatialHashGrid } from '../engine/spatialGrid';
 import { createVehicleContactAOMesh, type VehicleAOVariant } from '../scene/ambientOcclusion';
 import type { LoadedVehicleAssets } from '../scene/vehicleLoader';
@@ -308,21 +309,47 @@ export class LivingWorldAIManager {
     const legGeo = new THREE.CapsuleGeometry(0.064, 0.50, 4, 8);
     const shoeGeo = new THREE.CapsuleGeometry(0.052, 0.11, 4, 7);
     const shadowGeo = new THREE.CircleGeometry(0.36, 12);
-
-    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.4 });
-    const shoeMat = new THREE.MeshStandardMaterial({ color: 0x27272a, roughness: 0.72 });
-    const beltMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.5, metalness: 0.2 });
     const shadowMat = new THREE.MeshBasicMaterial({
       color: 0x05080c,
       transparent: true,
       opacity: 0.36,
       depthWrite: false,
     });
-
-    const skinMats = skinPalette.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.74 }));
-    const hairMats = hairPalette.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.88 }));
-    const pantMats = pantPalette.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.86 }));
-    const teeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.85 });
+    const pedVertMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.82,
+      metalness: 0.04,
+    });
+    const colorTmp = new THREE.Color();
+    const prepPart = (
+      src: THREE.BufferGeometry,
+      hex: number,
+      px = 0,
+      py = 0,
+      pz = 0,
+      sx = 1,
+      sy = 1,
+      sz = 1,
+      rx = 0
+    ): THREE.BufferGeometry => {
+      const g = src.index ? src.toNonIndexed() : src.clone();
+      if (rx !== 0) g.rotateX(rx);
+      if (sx !== 1 || sy !== 1 || sz !== 1) g.scale(sx, sy, sz);
+      if (px !== 0 || py !== 0 || pz !== 0) g.translate(px, py, pz);
+      if (!g.getAttribute('normal')) g.computeVertexNormals();
+      const count = g.getAttribute('position').count;
+      colorTmp.setHex(hex);
+      const colors = new Float32Array(count * 3);
+      for (let k = 0; k < count; k++) {
+        colors[k * 3] = colorTmp.r;
+        colors[k * 3 + 1] = colorTmp.g;
+        colors[k * 3 + 2] = colorTmp.b;
+      }
+      g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      // Strip UVs if inconsistent across primitives before merge
+      if (g.getAttribute('uv')) g.deleteAttribute('uv');
+      return g;
+    };
 
     for (let i = 0; i < 18; i++) {
       const loopIdx = i % SIDEWALK_LOOPS.length;
@@ -336,83 +363,73 @@ export class LivingWorldAIManager {
       const bodyGroup = new THREE.Group();
       g.add(bodyGroup);
 
-      const jacketMat = new THREE.MeshStandardMaterial({
-        color: jacketPalette[i % jacketPalette.length],
-        roughness: 0.8,
-      });
-      const skinMat = skinMats[i % skinMats.length];
-      const hairMat = hairMats[i % hairMats.length];
-      const pantMat = pantMats[i % pantMats.length];
+      const jacketHex = jacketPalette[i % jacketPalette.length];
+      const skinHex = skinPalette[i % skinPalette.length];
+      const hairHex = hairPalette[i % hairPalette.length];
+      const pantHex = pantPalette[i % pantPalette.length];
 
-      // Torso + undershirt + belt
-      const torso = new THREE.Mesh(torsoGeo, jacketMat);
-      torso.scale.set(1.08, 1.0, 0.7);
-      torso.position.y = 1.1;
-      torso.castShadow = !isSoftwareGl;
-      bodyGroup.add(torso);
+      // Merged rigid torso + undershirt + belt + neck (1 draw call instead of 4!)
+      const torsoParts = [
+        prepPart(torsoGeo, jacketHex, 0, 1.1, 0, 1.08, 1.0, 0.7),
+        prepPart(shirtFrontGeo, 0xe2e8f0, 0, 1.12, 0.075),
+        prepPart(beltGeo, 0x18181b, 0, 0.87, 0, 1.05, 1.0, 0.74),
+        prepPart(neckGeo, skinHex, 0, 1.39, 0),
+      ];
+      const torsoMerged = mergeGeometries(torsoParts, false)!;
+      torsoParts.forEach((p) => p.dispose());
+      const torsoMesh = new THREE.Mesh(torsoMerged, pedVertMat);
+      torsoMesh.castShadow = !isSoftwareGl;
+      bodyGroup.add(torsoMesh);
 
-      const shirtFront = new THREE.Mesh(shirtFrontGeo, teeMat);
-      shirtFront.position.set(0, 1.12, 0.075);
-      bodyGroup.add(shirtFront);
-
-      const belt = new THREE.Mesh(beltGeo, beltMat);
-      belt.scale.set(1.05, 1.0, 0.74);
-      belt.position.set(0, 0.87, 0);
-      bodyGroup.add(belt);
-
-      // Neck + Head + Hair + Eyes
-      const neck = new THREE.Mesh(neckGeo, skinMat);
-      neck.position.set(0, 1.39, 0);
-      bodyGroup.add(neck);
-
+      // Merged articulated head + hair + eyes under headPivot (1 draw call instead of 4!)
       const headPivot = new THREE.Group();
       headPivot.position.set(0, 1.51, 0);
       bodyGroup.add(headPivot);
 
-      const head = new THREE.Mesh(headGeo, skinMat);
-      head.castShadow = !isSoftwareGl;
-      headPivot.add(head);
+      const headParts = [
+        prepPart(headGeo, skinHex),
+        prepPart(hairGeo, hairHex, 0, 0.018, -0.014, 1, 1, 1, -0.22),
+        prepPart(eyeGeo, 0x111827, -0.04, 0.015, 0.105),
+        prepPart(eyeGeo, 0x111827, 0.04, 0.015, 0.105),
+      ];
+      const headMerged = mergeGeometries(headParts, false)!;
+      headParts.forEach((p) => p.dispose());
+      const headMesh = new THREE.Mesh(headMerged, pedVertMat);
+      headMesh.castShadow = !isSoftwareGl;
+      headPivot.add(headMesh);
 
-      const hair = new THREE.Mesh(hairGeo, hairMat);
-      hair.position.set(0, 0.018, -0.014);
-      hair.rotation.x = -0.22;
-      headPivot.add(hair);
-
-      for (const ex of [-0.04, 0.04]) {
-        const eye = new THREE.Mesh(eyeGeo, eyeMat);
-        eye.position.set(ex, 0.015, 0.105);
-        headPivot.add(eye);
-      }
-
-      // Shoulder-pivoted Arms & Hands
+      // Shoulder-pivoted merged Arm + Hand (1 draw call per arm instead of 2!)
       const makeArm = (side: -1 | 1) => {
         const pivot = new THREE.Group();
         pivot.position.set(side * 0.225, 1.30, 0);
-        const sleeve = new THREE.Mesh(armSleeveGeo, jacketMat);
-        sleeve.position.y = -0.19;
-        sleeve.castShadow = !isSoftwareGl;
-        pivot.add(sleeve);
-        const hand = new THREE.Mesh(handGeo, skinMat);
-        hand.position.y = -0.41;
-        pivot.add(hand);
+        const parts = [
+          prepPart(armSleeveGeo, jacketHex, 0, -0.19, 0),
+          prepPart(handGeo, skinHex, 0, -0.41, 0),
+        ];
+        const merged = mergeGeometries(parts, false)!;
+        parts.forEach((p) => p.dispose());
+        const mesh = new THREE.Mesh(merged, pedVertMat);
+        mesh.castShadow = !isSoftwareGl;
+        pivot.add(mesh);
         bodyGroup.add(pivot);
         return pivot;
       };
       const armL = makeArm(1);
       const armR = makeArm(-1);
 
-      // Hip-pivoted Legs & Sneakers (clean hip hinge prevents knee-float!)
+      // Hip-pivoted merged Leg + Shoe (1 draw call per leg instead of 2!)
       const makeLeg = (side: -1 | 1) => {
         const pivot = new THREE.Group();
         pivot.position.set(side * 0.095, 0.81, 0);
-        const leg = new THREE.Mesh(legGeo, pantMat);
-        leg.position.y = -0.34;
-        leg.castShadow = !isSoftwareGl;
-        pivot.add(leg);
-        const shoe = new THREE.Mesh(shoeGeo, shoeMat);
-        shoe.rotation.x = Math.PI / 2;
-        shoe.position.set(0, -0.74, 0.045);
-        pivot.add(shoe);
+        const parts = [
+          prepPart(legGeo, pantHex, 0, -0.34, 0),
+          prepPart(shoeGeo, 0x27272a, 0, -0.74, 0.045, 1, 1, 1, Math.PI / 2),
+        ];
+        const merged = mergeGeometries(parts, false)!;
+        parts.forEach((p) => p.dispose());
+        const mesh = new THREE.Mesh(merged, pedVertMat);
+        mesh.castShadow = !isSoftwareGl;
+        pivot.add(mesh);
         bodyGroup.add(pivot);
         return pivot;
       };

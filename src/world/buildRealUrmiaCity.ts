@@ -1777,6 +1777,7 @@ export function buildRealUrmiaCity(
   const parkedCarMats = createParkedCarMaterialSet(isSoftwareGl);
   if (parkedCarMats.clearCoatNormalMap) registerTex(parkedCarMats.clearCoatNormalMap);
   parkedCarMats.bodyMats.forEach((m) => registerMat(m));
+  if (parkedCarMats.bodyInstancedMat) registerMat(parkedCarMats.bodyInstancedMat);
   registerMat(parkedCarMats.glassMat);
   registerMat(parkedCarMats.trimMat);
   registerMat(parkedCarMats.chromeMat);
@@ -1786,6 +1787,9 @@ export function buildRealUrmiaCity(
   registerMat(parkedCarMats.amberMat);
   registerMat(parkedCarMats.tailMat);
   registerMat(parkedCarMats.plateMat);
+  if (parkedCarMats.metalVertMat) registerMat(parkedCarMats.metalVertMat);
+  if (parkedCarMats.matteVertMat) registerMat(parkedCarMats.matteVertMat);
+  if (parkedCarMats.lampVertMat) registerMat(parkedCarMats.lampVertMat);
   const bollardMat = registerMat(new THREE.MeshStandardMaterial({ color: 0x3b424c, roughness: 0.52, metalness: 0.45 }));
   const awningValanceMat = registerMat(new THREE.MeshStandardMaterial({ color: 0xf1ece1, roughness: 0.88 }));
   const lampBulbMaterial = registerMat(
@@ -1929,6 +1933,7 @@ export function buildRealUrmiaCity(
   const lampArmGeo = mergeGeometries([prepForMerge(armTube), prepForMerge(cobraHead)], false)!;
   armTube.dispose();
   cobraHead.dispose();
+  const lampFrameGeo = mergeGeometries([prepForMerge(lampPoleGeo), prepForMerge(lampArmGeo)], false)!;
 
   const lampBulbGeo = new THREE.BoxGeometry(0.28, 0.06, 0.46);
   lampBulbGeo.translate(0, 7.68, 1.94);
@@ -1938,13 +1943,39 @@ export function buildRealUrmiaCity(
 
   const sigPoleGeo = new THREE.CylinderGeometry(0.095, 0.135, 5.4, 8);
   const sigArmGeo = new THREE.BoxGeometry(3.6, 0.14, 0.14);
+  const sigFrameGeo = mergeGeometries(
+    [
+      prepForMerge(sigPoleGeo.clone().translate(0, 2.75, 0)),
+      prepForMerge(sigArmGeo.clone().translate(-1.6, 5.25, 0)),
+    ],
+    false
+  )!;
   const sigBoxGeo = new THREE.BoxGeometry(0.56, 1.52, 0.36);
-  const sigLightGeo = new THREE.SphereGeometry(0.14, 8, 8);
+  sigBoxGeo.translate(-2.6, 5.0, 0);
+  const sigLightRGeo = new THREE.SphereGeometry(0.14, 8, 8);
+  sigLightRGeo.translate(-2.6, 5.43, 0.17);
+  const sigLightAGeo = new THREE.SphereGeometry(0.14, 8, 8);
+  sigLightAGeo.translate(-2.6, 5.0, 0.17);
+  const sigLightGGeo = new THREE.SphereGeometry(0.14, 8, 8);
+  sigLightGGeo.translate(-2.6, 4.57, 0.17);
+
   const busPoleGeo = new THREE.CylinderGeometry(0.06, 0.08, 2.7, 6);
   const busRoofGeo = new THREE.BoxGeometry(3.4, 0.12, 1.6);
+  const busFrameGeo = mergeGeometries(
+    [
+      prepForMerge(busPoleGeo.clone().translate(-1.45, 1.35, -0.5)),
+      prepForMerge(busPoleGeo.clone().translate(1.45, 1.35, -0.5)),
+      prepForMerge(busRoofGeo.clone().translate(0, 2.7, 0)),
+    ],
+    false
+  )!;
   const busBackGeo = new THREE.BoxGeometry(3.2, 2.1, 0.08);
+  busBackGeo.translate(0, 1.35, -0.65);
   const busBenchGeo = new THREE.BoxGeometry(2.2, 0.12, 0.48);
+  busBenchGeo.translate(0, 0.55, -0.25);
   const busSignGeo = new THREE.BoxGeometry(0.82, 0.52, 0.1);
+  busSignGeo.translate(1.9, 2.55, 0.25);
+
   const parkedCarCatalog = buildParkedCarModelCatalog();
   [
     trunkGeo,
@@ -1952,14 +1983,19 @@ export function buildRealUrmiaCity(
     pineGeo,
     lampPoleGeo,
     lampArmGeo,
+    lampFrameGeo,
     lampBulbGeo,
     bollardGeo,
     sigPoleGeo,
     sigArmGeo,
+    sigFrameGeo,
     sigBoxGeo,
-    sigLightGeo,
+    sigLightRGeo,
+    sigLightAGeo,
+    sigLightGGeo,
     busPoleGeo,
     busRoofGeo,
+    busFrameGeo,
     busBackGeo,
     busBenchGeo,
     busSignGeo,
@@ -2343,6 +2379,8 @@ export function buildRealUrmiaCity(
     const lampCandidates: { x: number; z: number; yaw: number }[] = [];
     const treeCandidates: { x: number; z: number; scale: number; isPine: boolean }[] = [];
     const bollardCandidates: { x: number; z: number }[] = [];
+    const signalCandidates: { x: number; y: number; z: number; yaw: number }[] = [];
+    const busStopCandidates: { x: number; y: number; z: number; yaw: number }[] = [];
     const parkedCars: { x: number; z: number; yaw: number; colorIdx: number; modelId: ParkedCarModelId }[] = [];
     const placedInfill: { x: number; z: number; r: number }[] = [];
     let infillCount = 0;
@@ -3026,24 +3064,13 @@ export function buildRealUrmiaCity(
           const distOut = arm.halfWidth + 1.15;
           const px = ix.x + arm.dirX * distAlong + cornerPerpX * distOut;
           const pz = ix.z + arm.dirZ * distAlong + cornerPerpZ * distOut;
-          const sg = new THREE.Group();
-          sg.position.set(px, demY(px, pz) + ix.elevation + 0.12, pz);
-          const pole = new THREE.Mesh(sigPoleGeo, poleMat);
-          pole.position.y = 2.75;
-          const armMesh = new THREE.Mesh(sigArmGeo, poleMat);
-          armMesh.position.set(-1.6, 5.25, 0);
-          const housing = new THREE.Mesh(sigBoxGeo, sigBackplateMat);
-          housing.position.set(-2.6, 5.0, 0);
-          const rLamp = new THREE.Mesh(sigLightGeo, sigRedMat);
-          rLamp.position.set(-2.6, 5.43, 0.17);
-          const aLamp = new THREE.Mesh(sigLightGeo, sigAmberMat);
-          aLamp.position.set(-2.6, 5.0, 0.17);
-          const gLamp = new THREE.Mesh(sigLightGeo, sigGreenMat);
-          gLamp.position.set(-2.6, 4.57, 0.17);
-          sg.add(pole, armMesh, housing, rLamp, aLamp, gLamp);
           // Rotate pole so lamps face directly toward cars approaching from +arm.dir!
-          sg.rotation.y = Math.atan2(arm.dirX, arm.dirZ);
-          group.add(sg);
+          signalCandidates.push({
+            x: px,
+            y: demY(px, pz) + ix.elevation + 0.12,
+            z: pz,
+            yaw: Math.atan2(arm.dirX, arm.dirZ),
+          });
         }
       }
     }
@@ -3246,8 +3273,7 @@ export function buildRealUrmiaCity(
     // Instanced Streetlamps (terrain-snapped!)
     if (lampCandidates.length > 0) {
       const capLamps = Math.min(60, lampCandidates.length);
-      const lp = new THREE.InstancedMesh(lampPoleGeo, poleMat, capLamps);
-      const la = new THREE.InstancedMesh(lampArmGeo, poleMat, capLamps);
+      const lf = new THREE.InstancedMesh(lampFrameGeo, poleMat, capLamps);
       const lb = new THREE.InstancedMesh(lampBulbGeo, lampBulbMaterial, capLamps);
       for (let i = 0; i < capLamps; i++) {
         const l = lampCandidates[i];
@@ -3255,17 +3281,15 @@ export function buildRealUrmiaCity(
         dummy.rotation.set(0, l.yaw, 0);
         dummy.scale.setScalar(1);
         dummy.updateMatrix();
-        lp.setMatrixAt(i, dummy.matrix);
-        la.setMatrixAt(i, dummy.matrix);
+        lf.setMatrixAt(i, dummy.matrix);
         lb.setMatrixAt(i, dummy.matrix);
       }
-      lp.instanceMatrix.needsUpdate = true;
-      la.instanceMatrix.needsUpdate = true;
+      lf.instanceMatrix.needsUpdate = true;
       lb.instanceMatrix.needsUpdate = true;
-      group.add(lp, la, lb);
+      group.add(lf, lb);
     }
 
-    // Remaining isolated OSM traffic signals (properly aligned to road tangent; junctions already have 4-corner signals!)
+    // Remaining isolated OSM traffic signals (batched with intersection signals into InstancedMeshes!)
     src.signals.forEach(([sx, sz]) => {
       if (hasRealIntersectionNear(sx, sz, 28)) return;
       const near = findNearestUrmiaRoad(data, sx, sz, 35);
@@ -3279,26 +3303,37 @@ export function buildRealUrmiaCity(
         pz = tan.snappedZ + (tan.dirX * side) * (getRoadHalfWidth(near.road) + 1.15);
         sigYaw = tan.yaw;
       }
-      const sg = new THREE.Group();
-      sg.position.set(px, demY(px, pz) + 0.14, pz);
-      const pole = new THREE.Mesh(sigPoleGeo, poleMat);
-      pole.position.y = 2.75;
-      const arm = new THREE.Mesh(sigArmGeo, poleMat);
-      arm.position.set(-1.6, 5.25, 0);
-      const housing = new THREE.Mesh(sigBoxGeo, sigBackplateMat);
-      housing.position.set(-2.6, 5.0, 0);
-      const rLamp = new THREE.Mesh(sigLightGeo, sigRedMat);
-      rLamp.position.set(-2.6, 5.43, 0.17);
-      const aLamp = new THREE.Mesh(sigLightGeo, sigAmberMat);
-      aLamp.position.set(-2.6, 5.0, 0.17);
-      const gLamp = new THREE.Mesh(sigLightGeo, sigGreenMat);
-      gLamp.position.set(-2.6, 4.57, 0.17);
-      sg.add(pole, arm, housing, rLamp, aLamp, gLamp);
-      sg.rotation.y = sigYaw;
-      group.add(sg);
+      signalCandidates.push({ x: px, y: demY(px, pz) + 0.14, z: pz, yaw: sigYaw });
     });
 
-    // Modern city bus stop shelters (glass back, roof canopy, bench, blue Persian sign)
+    if (signalCandidates.length > 0) {
+      const nSig = signalCandidates.length;
+      const sFrame = new THREE.InstancedMesh(sigFrameGeo, poleMat, nSig);
+      const sBox = new THREE.InstancedMesh(sigBoxGeo, sigBackplateMat, nSig);
+      const sRed = new THREE.InstancedMesh(sigLightRGeo, sigRedMat, nSig);
+      const sAmb = new THREE.InstancedMesh(sigLightAGeo, sigAmberMat, nSig);
+      const sGrn = new THREE.InstancedMesh(sigLightGGeo, sigGreenMat, nSig);
+      for (let i = 0; i < nSig; i++) {
+        const s = signalCandidates[i];
+        dummy.position.set(s.x, s.y, s.z);
+        dummy.rotation.set(0, s.yaw, 0);
+        dummy.scale.setScalar(1);
+        dummy.updateMatrix();
+        sFrame.setMatrixAt(i, dummy.matrix);
+        sBox.setMatrixAt(i, dummy.matrix);
+        sRed.setMatrixAt(i, dummy.matrix);
+        sAmb.setMatrixAt(i, dummy.matrix);
+        sGrn.setMatrixAt(i, dummy.matrix);
+      }
+      sFrame.instanceMatrix.needsUpdate = true;
+      sBox.instanceMatrix.needsUpdate = true;
+      sRed.instanceMatrix.needsUpdate = true;
+      sAmb.instanceMatrix.needsUpdate = true;
+      sGrn.instanceMatrix.needsUpdate = true;
+      group.add(sFrame, sBox, sRed, sAmb, sGrn);
+    }
+
+    // Modern city bus stop shelters (batched into 4 InstancedMeshes per chunk!)
     src.busStops.forEach(([bx, bz]) => {
       const near = findNearestUrmiaRoad(data, bx, bz, 30);
       let px = bx;
@@ -3315,24 +3350,32 @@ export function buildRealUrmiaCity(
           pz = near.snappedZ + (dz / len) * (getRoadHalfWidth(near.road) + 2.2);
         }
       }
-      const bg = new THREE.Group();
-      bg.position.set(px, demY(px, pz), pz);
-      bg.rotation.y = yaw;
-      const pL = new THREE.Mesh(busPoleGeo, poleMat);
-      pL.position.set(-1.45, 1.35, -0.5);
-      const pR = new THREE.Mesh(busPoleGeo, poleMat);
-      pR.position.set(1.45, 1.35, -0.5);
-      const roof = new THREE.Mesh(busRoofGeo, poleMat);
-      roof.position.set(0, 2.7, 0);
-      const back = new THREE.Mesh(busBackGeo, busGlassMat);
-      back.position.set(0, 1.35, -0.65);
-      const bench = new THREE.Mesh(busBenchGeo, trimMat);
-      bench.position.set(0, 0.55, -0.25);
-      const sign = new THREE.Mesh(busSignGeo, busStopBlueMat);
-      sign.position.set(1.9, 2.55, 0.25);
-      bg.add(pL, pR, roof, back, bench, sign);
-      group.add(bg);
+      busStopCandidates.push({ x: px, y: demY(px, pz), z: pz, yaw });
     });
+
+    if (busStopCandidates.length > 0) {
+      const nBus = busStopCandidates.length;
+      const bFrame = new THREE.InstancedMesh(busFrameGeo, poleMat, nBus);
+      const bBack = new THREE.InstancedMesh(busBackGeo, busGlassMat, nBus);
+      const bBench = new THREE.InstancedMesh(busBenchGeo, trimMat, nBus);
+      const bSign = new THREE.InstancedMesh(busSignGeo, busStopBlueMat, nBus);
+      for (let i = 0; i < nBus; i++) {
+        const b = busStopCandidates[i];
+        dummy.position.set(b.x, b.y, b.z);
+        dummy.rotation.set(0, b.yaw, 0);
+        dummy.scale.setScalar(1);
+        dummy.updateMatrix();
+        bFrame.setMatrixAt(i, dummy.matrix);
+        bBack.setMatrixAt(i, dummy.matrix);
+        bBench.setMatrixAt(i, dummy.matrix);
+        bSign.setMatrixAt(i, dummy.matrix);
+      }
+      bFrame.instanceMatrix.needsUpdate = true;
+      bBack.instanceMatrix.needsUpdate = true;
+      bBench.instanceMatrix.needsUpdate = true;
+      bSign.instanceMatrix.needsUpdate = true;
+      group.add(bFrame, bBack, bBench, bSign);
+    }
 
     root.add(group);
     return {
@@ -3516,6 +3559,8 @@ export function buildRealUrmiaCity(
   let activeTreesCount = globalParkTreeList.length;
   let lastCamX = NaN;
   let lastCamZ = NaN;
+  let lastStreamKey = '';
+  let lastHadPending = false;
 
   const evictFarChunks = (keepMax = 96) => {
     if (builtChunks.size <= keepMax) return;
@@ -3572,57 +3617,66 @@ export function buildRealUrmiaCity(
     const maxCX = Math.floor((Math.max(camX, predX) + radius) / CHUNK_SIZE);
     const minCZ = Math.floor((Math.min(camZ, predZ) - radius) / CHUNK_SIZE);
     const maxCZ = Math.floor((Math.max(camZ, predZ) + radius) / CHUNK_SIZE);
+    const camCX = Math.floor(camX / CHUNK_SIZE);
+    const camCZ = Math.floor(camZ / CHUNK_SIZE);
+    const streamKey = `${minCX},${maxCX},${minCZ},${maxCZ},${camCX},${camCZ},${Math.round(baseDist)}`;
 
-    const needed: { src: ChunkSource; dist: number }[] = [];
-    for (let cx = minCX; cx <= maxCX; cx++) {
-      for (let cz = minCZ; cz <= maxCZ; cz++) {
-        const key = `${cx},${cz}`;
-        const src = chunkSources.get(key);
-        if (!src) continue;
-        const centerChunkX = (cx + 0.5) * CHUNK_SIZE;
-        const centerChunkZ = (cz + 0.5) * CHUNK_SIZE;
-        const d = Math.min(
-          Math.hypot(centerChunkX - camX, centerChunkZ - camZ),
-          Math.hypot(centerChunkX - predX, centerChunkZ - predZ)
-        );
-        if (d > radius) continue;
-        const existing = builtChunks.get(key);
-        if (existing) {
-          existing.group.visible = true;
-          existing.lastUsedFrame = frameCounter;
-        } else {
-          needed.push({ src, dist: d });
+    // Skip full chunk visibility scan when camera stays in the same streaming footprint with nothing queued
+    if (jumped || streamKey !== lastStreamKey || lastHadPending) {
+      const needed: { src: ChunkSource; dist: number }[] = [];
+      for (let cx = minCX; cx <= maxCX; cx++) {
+        for (let cz = minCZ; cz <= maxCZ; cz++) {
+          const key = `${cx},${cz}`;
+          const src = chunkSources.get(key);
+          if (!src) continue;
+          const centerChunkX = (cx + 0.5) * CHUNK_SIZE;
+          const centerChunkZ = (cz + 0.5) * CHUNK_SIZE;
+          const d = Math.min(
+            Math.hypot(centerChunkX - camX, centerChunkZ - camZ),
+            Math.hypot(centerChunkX - predX, centerChunkZ - predZ)
+          );
+          if (d > radius) continue;
+          const existing = builtChunks.get(key);
+          if (existing) {
+            existing.group.visible = true;
+            existing.lastUsedFrame = frameCounter;
+          } else {
+            needed.push({ src, dist: d });
+          }
         }
       }
-    }
 
-    needed.sort((a, b) => a.dist - b.dist);
-    const buildBudget = jumped ? (isSoftwareGl ? 14 : 22) : 2;
-    for (let i = 0; i < Math.min(needed.length, buildBudget); i++) {
-      const built = buildChunk(needed[i].src, frameCounter);
-      builtChunks.set(built.key, built);
-    }
-
-    let active = 0;
-    let inf = 0;
-    let pCars = 0;
-    let tCount = globalParkTreeList.length;
-    builtChunks.forEach((ch) => {
-      const vis = ch.lastUsedFrame === frameCounter;
-      ch.group.visible = vis;
-      if (vis) {
-        active++;
-        inf += ch.infillCount;
-        pCars += ch.parkedCarCount;
-        tCount += ch.treeCount;
+      needed.sort((a, b) => a.dist - b.dist);
+      // Build 1 chunk/frame during normal driving so streaming never causes multi-chunk stutter spikes
+      const buildBudget = jumped ? (isSoftwareGl ? 14 : 22) : 1;
+      for (let i = 0; i < Math.min(needed.length, buildBudget); i++) {
+        const built = buildChunk(needed[i].src, frameCounter);
+        builtChunks.set(built.key, built);
       }
-    });
-    activeChunksCount = active;
-    activeInfillCount = inf;
-    activeParkedCarsCount = pCars;
-    activeTreesCount = tCount;
+      lastHadPending = needed.length > buildBudget;
+      lastStreamKey = streamKey;
 
-    if (builtChunks.size > 110) evictFarChunks(88);
+      let active = 0;
+      let inf = 0;
+      let pCars = 0;
+      let tCount = globalParkTreeList.length;
+      builtChunks.forEach((ch) => {
+        const vis = ch.lastUsedFrame === frameCounter;
+        ch.group.visible = vis;
+        if (vis) {
+          active++;
+          inf += ch.infillCount;
+          pCars += ch.parkedCarCount;
+          tCount += ch.treeCount;
+        }
+      });
+      activeChunksCount = active;
+      activeInfillCount = inf;
+      activeParkedCarsCount = pCars;
+      activeTreesCount = tCount;
+
+      if (builtChunks.size > 110) evictFarChunks(88);
+    }
 
     const greenPhase = Math.floor(elapsed * 0.14) % 2 === 0;
     sigRedMat.emissiveIntensity = greenPhase ? 0.15 : 1.5;

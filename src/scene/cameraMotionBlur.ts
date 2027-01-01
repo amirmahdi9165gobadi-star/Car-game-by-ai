@@ -258,6 +258,8 @@ export interface CameraMotionBlurController {
   setBloomParams: (strength: number, radius: number, threshold: number) => void;
   /** Syncs ACES filmic exposure and color balance parameters identically with the GPU EffectComposer pass. */
   setAcesParams: (params: AcesFilmicParams) => void;
+  /** Returns true main-scene draw calls and triangles captured before post-process quads reset renderer.info. */
+  getMainRenderStats: () => { calls: number; triangles: number };
   resize: (width: number, height: number) => void;
   dispose: () => void;
 }
@@ -302,9 +304,9 @@ export function createCameraMotionBlurController(
     stencilBuffer: false,
   });
 
-  // Direct-render fallback offscreen target (only allocated/resized for non-composer frames)
-  const directW = isSoftwareGl ? Math.min(960, safeW) : safeW;
-  const directH = isSoftwareGl ? Math.min(540, safeH) : safeH;
+  // Direct-render fallback offscreen target (capped to keep 4K/HiDPI & software WebGL fluid)
+  const directW = isSoftwareGl ? Math.min(800, safeW) : Math.min(1920, safeW);
+  const directH = isSoftwareGl ? Math.min(450, safeH) : Math.min(1080, safeH);
   const directSceneRT = new THREE.WebGLRenderTarget(directW, directH, {
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
@@ -516,6 +518,8 @@ export function createCameraMotionBlurController(
   let currentActiveChildCount = -1;
   let isActive = false;
   let directSupportsHalfFloat = true;
+  let lastMainDrawCalls = 0;
+  let lastMainTriangles = 0;
 
   const ensureCarLayerTagged = (root: THREE.Object3D | null) => {
     if (!root) {
@@ -750,6 +754,8 @@ export function createCameraMotionBlurController(
       renderer.setRenderTarget(directSceneRT);
       renderer.clear(true, true, false);
       renderer.render(scene, camera);
+      lastMainDrawCalls = renderer.info.render.calls;
+      lastMainTriangles = renderer.info.render.triangles;
 
       if (wantBloom) {
         // 4-tap prefilter extract -> symmetric V/H/V/H bilinear Gaussian blur iterations (ends in bloomRT_A)
@@ -786,12 +792,12 @@ export function createCameraMotionBlurController(
     const mh = Math.max(64, Math.min(maxMaskH, Math.round(rh * maskScale)));
     carMaskRT.setSize(mw, mh);
 
-    const dw = isSoftwareGl ? Math.min(960, rw) : rw;
-    const dh = isSoftwareGl ? Math.min(540, rh) : rh;
+    const dw = isSoftwareGl ? Math.min(800, rw) : Math.min(1920, rw);
+    const dh = isSoftwareGl ? Math.min(450, rh) : Math.min(1080, rh);
     directSceneRT.setSize(dw, dh);
 
-    const bw = Math.max(64, Math.min(isSoftwareGl ? 280 : 480, Math.round(dw * 0.3)));
-    const bh = Math.max(36, Math.min(isSoftwareGl ? 158 : 270, Math.round(dh * 0.3)));
+    const bw = Math.max(64, Math.min(isSoftwareGl ? 256 : 320, Math.round(dw * 0.22)));
+    const bh = Math.max(36, Math.min(isSoftwareGl ? 144 : 180, Math.round(dh * 0.22)));
     bloomRT_A.setSize(bw, bh);
     bloomRT_B.setSize(bw, bh);
     uBloomTexel.value.set(1 / bw, 1 / bh);
@@ -828,6 +834,7 @@ export function createCameraMotionBlurController(
     renderDirect,
     setBloomParams,
     setAcesParams,
+    getMainRenderStats: () => ({ calls: lastMainDrawCalls, triangles: lastMainTriangles }),
     resize,
     dispose,
   };

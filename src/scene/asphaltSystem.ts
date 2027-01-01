@@ -786,12 +786,13 @@ float _macroSignal = ( _macroA * 0.62 + _macroB * 0.38 ) * uMacroStrength;
 
 // Secondary wear/patina breakup from Mask_0027 rotated 23° so no tile grid ever shows
 vec2 _uvWear = asphaltRot2D( _awp, 0.9205, 0.3907 ) * ${ASPHALT_WEAR_SCALE.toFixed(4)} + vec2( 0.37, 0.61 );
-float _wearSignal = ( texture2D( uAsphaltWearTex, _uvWear ).r - 0.5 ) * uWearStrength * ( 0.45 + 0.55 * _detailFade );
+float _wearRaw = texture2D( uAsphaltWearTex, _uvWear ).r - 0.5;
+float _wearSignal = _wearRaw * uWearStrength * ( 0.45 + 0.55 * _detailFade );
 
-// Procedural multi-octave asphalt mineral aggregate & weathered patch breakup
-float _pFineGrit = procValueNoise2( _awp * 5.6 ) - 0.5;
-float _pAgg = procValueNoise2( _awp * 1.9 + vec2( 11.7, -7.3 ) ) - 0.5;
-float _pPatch = procFbm2( _awp * 0.21 + vec2( -3.1, 8.4 ) ) - 0.5;
+// Procedural multi-octave asphalt mineral aggregate & weathered patch breakup (evaluated ONCE, reused by normal & roughness!)
+float _pFineGrit = _fineFade > 0.01 ? procValueNoise2( _awp * 5.6 ) - 0.5 : 0.0;
+float _pAgg = _detailFade > 0.01 ? procValueNoise2( _awp * 1.9 + vec2( 11.7, -7.3 ) ) - 0.5 : 0.0;
+float _pPatch = procFbm2Low( _awp * 0.21 + vec2( -3.1, 8.4 ) ) - 0.5;
 float _pMacro = procValueNoise2( _awp * 0.055 + vec2( 2.5, -4.2 ) ) - 0.5;
 float _pSpeck = smoothstep( 0.30, 0.49, _pFineGrit ) * _fineFade * 0.065;
 float _pTone = ( _pFineGrit * 0.55 + _pAgg * 0.45 ) * ${noiseCfg.aggregateStrength.toFixed(4)} * _fineFade
@@ -814,14 +815,13 @@ diffuseColor.rgb *= _wetDarken;`
           `#include <normal_fragment_maps>
 {
   vec2 _anwp = vAsphaltWorldPos.xz;
-  float _anDist = length( vViewPosition );
-  float _anFine = 1.0 - smoothstep( 28.0, 95.0, _anDist );
-  float _anMid = 1.0 - smoothstep( 140.0, 420.0, _anDist );
-  if ( _anMid > 0.01 ) {
+  float _anMid = 1.0 - smoothstep( 120.0, 320.0, _camDist );
+  // Reuse center height from map_fragment & skip finite-difference taps inside flat standing puddles
+  if ( _anMid > 0.01 && _pWet < 0.92 ) {
     float _anEps = 0.28;
-    float _ah0 = asphaltProcHeight( _anwp, _anFine, _anMid );
-    float _ahx = asphaltProcHeight( _anwp + vec2( _anEps, 0.0 ), _anFine, _anMid );
-    float _ahz = asphaltProcHeight( _anwp + vec2( 0.0, _anEps ), _anFine, _anMid );
+    float _ah0 = ( _pFineGrit * 0.45 + _pAgg * 0.55 ) * _fineFade + _pPatch * 0.35 * _anMid;
+    float _ahx = asphaltProcHeight( _anwp + vec2( _anEps, 0.0 ), _fineFade, _anMid );
+    float _ahz = asphaltProcHeight( _anwp + vec2( 0.0, _anEps ), _fineFade, _anMid );
     float _agx = ( _ahx - _ah0 ) / _anEps * ${(noiseCfg.bumpStrength * 0.26).toFixed(4)};
     float _agz = ( _ahz - _ah0 ) / _anEps * ${(noiseCfg.bumpStrength * 0.26).toFixed(4)};
     normal = normalize( normal - vAsphaltRightView * clamp( _agx, -0.11, 0.11 ) - vAsphaltFwdView * clamp( _agz, -0.11, 0.11 ) );
@@ -835,13 +835,9 @@ diffuseColor.rgb *= _wetDarken;`
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
-vec2 _rwp = vAsphaltWorldPos.xz;
-vec2 _rUvWear = asphaltRot2D( _rwp, 0.9205, 0.3907 ) * ${ASPHALT_WEAR_SCALE.toFixed(4)} + vec2( 0.37, 0.61 );
-vec2 _rUvMacro = _rwp * ${ASPHALT_MACRO_SCALE_A.toFixed(4)};
-float _rWear = ( texture2D( uAsphaltWearTex, _rUvWear ).r - 0.5 );
-float _rMacro = ( texture2D( uAsphaltMacroTex, _rUvMacro ).r - 0.5 );
-float _rProc = ( procValueNoise2( _rwp * 5.6 ) - 0.5 ) * 0.45 + ( procValueNoise2( _rwp * 1.9 + vec2( 11.7, -7.3 ) ) - 0.5 ) * 0.35 + ( procFbm2Low( _rwp * 0.21 + vec2( -3.1, 8.4 ) ) - 0.5 ) * 0.20;
-float _dryRough = clamp( roughnessFactor * ( 1.0 - ( _rWear * 0.72 + _rMacro * 0.28 ) * uRoughVar - _rProc * ${noiseCfg.roughnessVar.toFixed(4)} ), 0.74, 0.99 );
+// Reuse macro/wear textures & procedural noise already evaluated in map_fragment (zero redundant fetches!)
+float _rProc = _pFineGrit * 0.45 + _pAgg * 0.35 + _pPatch * 0.20;
+float _dryRough = clamp( roughnessFactor * ( 1.0 - ( _wearRaw * 0.72 + _macroA * 0.28 ) * uRoughVar - _rProc * ${noiseCfg.roughnessVar.toFixed(4)} ), 0.74, 0.99 );
 float _dampRough = mix( 0.54, 0.34, _pDamp );
 float _puddleRough = clamp( mix( 0.022, 0.054, _puddleState.z ), 0.02, 0.065 );
 roughnessFactor = mix( _dryRough, _dampRough, _pDamp );
@@ -854,10 +850,9 @@ roughnessFactor = mix( roughnessFactor, _puddleRough, _pWet );`
   float _pSpecMask = max( _pWet, _pDamp * 0.16 );
   if ( _pSpecMask > 0.005 ) {
     vec3 _pViewDir = normalize( vViewPosition );
-    float _pCamDist = length( vViewPosition );
     float _pNdotV = clamp( dot( normal, _pViewDir ), 0.0, 1.0 );
     float _pFresnel = 0.04 + 0.96 * pow( 1.0 - _pNdotV, 4.1 );
-    float _pDistFade = 1.0 - 0.32 * smoothstep( 70.0, 200.0, _pCamDist );
+    float _pDistFade = 1.0 - 0.32 * smoothstep( 70.0, 200.0, _camDist );
     float _pLuma = dot( outgoingLight, vec3( 0.299, 0.587, 0.114 ) );
     // Soften shadow gating inside puddles so car mirrors stay vivid right behind tires & bumper
     float _pSkyShadowGate = mix( 0.26, 1.0, smoothstep( 0.012, 0.12, _pLuma ) );
@@ -865,20 +860,28 @@ roughnessFactor = mix( roughnessFactor, _puddleRough, _pWet );`
     vec3 _pReflColor = uPuddleSkyColor * ( 0.44 + 0.30 * _pFresnel );
 
     float _pBlendAmt = _pSkyReflAmt;
-    if ( uPlanarReflStrength > 0.005 ) {
+    if ( uPlanarReflStrength > 0.005 && _pDistFade > 0.02 ) {
       vec4 _pClip = uPlanarReflMatrix * vec4( vAsphaltWorldPos, 1.0 );
       if ( _pClip.w > 0.05 ) {
         vec2 _pUv = _pClip.xy / _pClip.w;
-        // Subtle living micro-ripples on water surface (calm in clear weather, livelier in rain)
-        vec2 _pWp = vAsphaltWorldPos.xz;
-        float _pWaveA = procValueNoise2( _pWp * 2.4 + vec2( uPlanarReflTime * 0.42, -uPlanarReflTime * 0.31 ) ) - 0.5;
-        float _pWaveB = procValueNoise2( _pWp * 5.2 + vec2( -uPlanarReflTime * 0.55, uPlanarReflTime * 0.48 ) ) - 0.5;
-        vec2 _pRipple = vec2( _pWaveA * 0.65 + _pWaveB * 0.35, _pWaveB * 0.65 - _pWaveA * 0.35 ) * uPlanarReflRippleAmp;
+        float _pEdgeX = smoothstep( 0.0, 0.055, min( _pUv.x, 1.0 - _pUv.x ) );
+        float _pEdgeY = smoothstep( 0.0, 0.085, min( _pUv.y, 1.0 - _pUv.y ) );
+        float _pEdge = _pEdgeX * _pEdgeY;
+        float _pElevFade = 1.0 - smoothstep( 0.65, 2.2, abs( vAsphaltWorldPos.y - uPlanarReflPlaneY ) );
+        float _pPlanarValid = _pEdge * _pElevFade * _pDistFade * uPlanarReflStrength;
+
+        vec2 _pRipple = vec2( 0.0 );
+        if ( _camDist < 75.0 && _pPlanarValid > 0.01 ) {
+          vec2 _pWp = vAsphaltWorldPos.xz;
+          float _pWaveA = procValueNoise2( _pWp * 2.4 + vec2( uPlanarReflTime * 0.42, -uPlanarReflTime * 0.31 ) ) - 0.5;
+          float _pWaveB = procValueNoise2( _pWp * 5.2 + vec2( -uPlanarReflTime * 0.55, uPlanarReflTime * 0.48 ) ) - 0.5;
+          _pRipple = vec2( _pWaveA * 0.65 + _pWaveB * 0.35, _pWaveB * 0.65 - _pWaveA * 0.35 ) * uPlanarReflRippleAmp;
+        }
         vec2 _pUvSample = clamp( _pUv + _pRipple * ( 0.55 + 0.45 * _pWet ), vec2( 0.003 ), vec2( 0.997 ) );
 
         vec3 _pPlanarCol = texture2D( uPlanarReflTex, _pUvSample ).rgb;
         // Gently soften damp rims while keeping standing puddle cores razor-sharp
-        if ( _pWet < 0.85 ) {
+        if ( _pWet < 0.85 && _camDist < 55.0 && _pPlanarValid > 0.02 ) {
           float _bOff = 0.0038 * ( 1.0 - _pWet );
           vec3 _pBlur = (
             texture2D( uPlanarReflTex, clamp( _pUvSample + vec2( _bOff, 0.0 ), vec2( 0.003 ), vec2( 0.997 ) ) ).rgb +
@@ -891,11 +894,6 @@ roughnessFactor = mix( roughnessFactor, _puddleRough, _pWet );`
         // Subtle wet-bitumen reflectance tint keeps puddles deep & grounded instead of liquid mercury
         _pPlanarCol *= mix( 0.82, 0.98, _pFresnel );
 
-        float _pEdgeX = smoothstep( 0.0, 0.055, min( _pUv.x, 1.0 - _pUv.x ) );
-        float _pEdgeY = smoothstep( 0.0, 0.085, min( _pUv.y, 1.0 - _pUv.y ) );
-        float _pEdge = _pEdgeX * _pEdgeY;
-        float _pElevFade = 1.0 - smoothstep( 0.65, 2.2, abs( vAsphaltWorldPos.y - uPlanarReflPlaneY ) );
-        float _pPlanarValid = _pEdge * _pElevFade * _pDistFade * uPlanarReflStrength;
         float _pShadowGate = mix( 0.72, 1.0, smoothstep( 0.008, 0.085, _pLuma ) );
 
         // Physically grounded Fresnel: translucent dark wet tarmac steeply, vivid mirror at grazing angles

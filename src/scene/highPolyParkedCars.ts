@@ -27,12 +27,16 @@ export interface ParkedCarGeometryBundle {
   amberGeo: THREE.BufferGeometry;
   tailGeo: THREE.BufferGeometry;
   plateGeo: THREE.BufferGeometry;
+  metalMergedGeo?: THREE.BufferGeometry;
+  matteMergedGeo?: THREE.BufferGeometry;
+  lampMergedGeo?: THREE.BufferGeometry;
   meta: ParkedCarModelMeta;
   allGeos: THREE.BufferGeometry[];
 }
 
 export interface ParkedCarMaterialSet {
   bodyMats: THREE.Material[];
+  bodyInstancedMat?: THREE.Material;
   glassMat: THREE.Material;
   trimMat: THREE.Material;
   chromeMat: THREE.Material;
@@ -42,6 +46,9 @@ export interface ParkedCarMaterialSet {
   amberMat: THREE.Material;
   tailMat: THREE.Material;
   plateMat: THREE.Material;
+  metalVertMat?: THREE.Material;
+  matteVertMat?: THREE.Material;
+  lampVertMat?: THREE.Material;
   clearCoatNormalMap?: THREE.DataTexture;
 }
 
@@ -1084,6 +1091,47 @@ export function buildHighPolyParkedCarMesh(modelId: ParkedCarModelId): ParkedCar
   box.getSize(size);
   const triangleCount = allGeos.reduce((acc, g) => acc + countTriangles(g), 0);
 
+  // Pre-merge static non-body layers into 3 vertex-colored batches (cuts 10 -> 5 draw calls per car model per chunk)
+  const colorizeForMerge = (src: THREE.BufferGeometry, hex: number): THREE.BufferGeometry => {
+    const g = src.index ? src.toNonIndexed() : src.clone();
+    if (!g.attributes.normal) g.computeVertexNormals();
+    if (g.attributes.uv) g.deleteAttribute('uv');
+    if (g.attributes.tangent) g.deleteAttribute('tangent');
+    const count = g.attributes.position.count;
+    const c = new THREE.Color(hex);
+    const colors = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      colors[i * 3] = c.r;
+      colors[i * 3 + 1] = c.g;
+      colors[i * 3 + 2] = c.b;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    return g;
+  };
+  const mergeColoredParts = (parts: Array<[THREE.BufferGeometry, number]>): THREE.BufferGeometry | undefined => {
+    const colored = parts.map(([g, hex]) => colorizeForMerge(g, hex));
+    const merged = mergeGeometries(colored, false);
+    colored.forEach((g) => g.dispose());
+    return merged ?? undefined;
+  };
+  const metalMergedGeo = mergeColoredParts([
+    [chromeGeo, 0xd8dee6],
+    [rimGeo, 0xd0d7e0],
+  ]);
+  const matteMergedGeo = mergeColoredParts([
+    [trimGeo, 0x1a1e24],
+    [tireGeo, 0x181c22],
+    [plateGeo, 0xf1f5f9],
+  ]);
+  const lampMergedGeo = mergeColoredParts([
+    [headGeo, 0xfef4d6],
+    [amberGeo, 0xf59e0b],
+    [tailGeo, 0xdc2626],
+  ]);
+  if (metalMergedGeo) allGeos.push(metalMergedGeo);
+  if (matteMergedGeo) allGeos.push(matteMergedGeo);
+  if (lampMergedGeo) allGeos.push(lampMergedGeo);
+
   return {
     modelId,
     bodyGeo,
@@ -1096,6 +1144,9 @@ export function buildHighPolyParkedCarMesh(modelId: ParkedCarModelId): ParkedCar
     amberGeo,
     tailGeo,
     plateGeo,
+    metalMergedGeo,
+    matteMergedGeo,
+    lampMergedGeo,
     meta: {
       modelId,
       triangleCount,
@@ -1140,8 +1191,24 @@ export function createParkedCarMaterialSet(isSoftwareGl: boolean): ParkedCarMate
     return mat;
   });
 
+  // Single white-base clearcoat material used with per-instance colors (saves ~14 draw calls per chunk!)
+  const bodyInstancedMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff });
+  applyCarClearCoat(
+    bodyInstancedMat,
+    {
+      finishStyle: 'metallic',
+      clearcoat: 1.0,
+      metalness: 0.48,
+      roughness: 0.24,
+    },
+    isSoftwareGl,
+    100,
+    clearCoatNormalMap
+  );
+
   return {
     bodyMats,
+    bodyInstancedMat,
     clearCoatNormalMap,
     glassMat: new THREE.MeshPhysicalMaterial({
       color: 0x0f1a26,
@@ -1199,6 +1266,24 @@ export function createParkedCarMaterialSet(isSoftwareGl: boolean): ParkedCarMate
       roughness: 0.38,
       metalness: 0.12,
     }),
+    metalVertMat: new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.20,
+      metalness: 0.89,
+      envMapIntensity: 0.90,
+    }),
+    matteVertMat: new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.86,
+      metalness: 0.06,
+    }),
+    lampVertMat: new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      toneMapped: true,
+    }),
   };
 }
 
@@ -1215,17 +1300,26 @@ export function mountInstancedParkedCarGroup(
   if (spots.length === 0) return;
   const dummy = new THREE.Object3D();
 
-  const sharedLayers: Array<[THREE.BufferGeometry, THREE.Material, boolean]> = [
-    [bundle.glassGeo, mats.glassMat, false],
-    [bundle.trimGeo, mats.trimMat, false],
-    [bundle.chromeGeo, mats.chromeMat, false],
-    [bundle.tireGeo, mats.tireMat, castShadow],
-    [bundle.rimGeo, mats.rimMat, false],
-    [bundle.headGeo, mats.headMat, false],
-    [bundle.amberGeo, mats.amberMat, false],
-    [bundle.tailGeo, mats.tailMat, false],
-    [bundle.plateGeo, mats.plateMat, false],
-  ];
+  const useMergedLayers =
+    Boolean(bundle.metalMergedGeo && bundle.matteMergedGeo && bundle.lampMergedGeo && mats.metalVertMat && mats.matteVertMat && mats.lampVertMat);
+  const sharedLayers: Array<[THREE.BufferGeometry, THREE.Material, boolean]> = useMergedLayers
+    ? [
+        [bundle.glassGeo, mats.glassMat, false],
+        [bundle.metalMergedGeo!, mats.metalVertMat!, false],
+        [bundle.matteMergedGeo!, mats.matteVertMat!, castShadow],
+        [bundle.lampMergedGeo!, mats.lampVertMat!, false],
+      ]
+    : [
+        [bundle.glassGeo, mats.glassMat, false],
+        [bundle.trimGeo, mats.trimMat, false],
+        [bundle.chromeGeo, mats.chromeMat, false],
+        [bundle.tireGeo, mats.tireMat, castShadow],
+        [bundle.rimGeo, mats.rimMat, false],
+        [bundle.headGeo, mats.headMat, false],
+        [bundle.amberGeo, mats.amberMat, false],
+        [bundle.tailGeo, mats.tailMat, false],
+        [bundle.plateGeo, mats.plateMat, false],
+      ];
 
   for (const [geo, mat, layerShadow] of sharedLayers) {
     const inst = new THREE.InstancedMesh(geo, mat, spots.length);
@@ -1244,22 +1338,43 @@ export function mountInstancedParkedCarGroup(
     parent.add(inst);
   }
 
-  mats.bodyMats.forEach((bMat, cIdx) => {
-    const subset = spots.filter((s) => s.colorIdx % mats.bodyMats.length === cIdx);
-    if (subset.length === 0) return;
-    const bInst = new THREE.InstancedMesh(bundle.bodyGeo, bMat, subset.length);
-    for (let i = 0; i < subset.length; i++) {
-      const s = subset[i];
+  if (mats.bodyInstancedMat) {
+    const bInst = new THREE.InstancedMesh(bundle.bodyGeo, mats.bodyInstancedMat, spots.length);
+    const tmpCol = new THREE.Color();
+    for (let i = 0; i < spots.length; i++) {
+      const s = spots[i];
       dummy.position.set(s.x, s.y, s.z);
       dummy.rotation.set(0, s.yaw, 0);
       dummy.scale.setScalar(1);
       dummy.updateMatrix();
       bInst.setMatrixAt(i, dummy.matrix);
+      tmpCol.setHex(PARKED_CAR_COLOR_HEXES[s.colorIdx % PARKED_CAR_COLOR_HEXES.length]);
+      bInst.setColorAt(i, tmpCol);
     }
     bInst.instanceMatrix.needsUpdate = true;
+    if (bInst.instanceColor) bInst.instanceColor.needsUpdate = true;
     bInst.computeBoundingSphere();
     bInst.castShadow = castShadow;
     bInst.receiveShadow = true;
     parent.add(bInst);
-  });
+  } else {
+    mats.bodyMats.forEach((bMat, cIdx) => {
+      const subset = spots.filter((s) => s.colorIdx % mats.bodyMats.length === cIdx);
+      if (subset.length === 0) return;
+      const bInst = new THREE.InstancedMesh(bundle.bodyGeo, bMat, subset.length);
+      for (let i = 0; i < subset.length; i++) {
+        const s = subset[i];
+        dummy.position.set(s.x, s.y, s.z);
+        dummy.rotation.set(0, s.yaw, 0);
+        dummy.scale.setScalar(1);
+        dummy.updateMatrix();
+        bInst.setMatrixAt(i, dummy.matrix);
+      }
+      bInst.instanceMatrix.needsUpdate = true;
+      bInst.computeBoundingSphere();
+      bInst.castShadow = castShadow;
+      bInst.receiveShadow = true;
+      parent.add(bInst);
+    });
+  }
 }

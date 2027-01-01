@@ -293,6 +293,14 @@ export class GameEngine {
     textures: 0,
     softwareGl: false,
   };
+  private lastShadowPos = new THREE.Vector3(NaN, NaN, NaN);
+  private lastShadowUpdateElapsed = -10;
+  private lastShadowTimeOfDay: TimeOfDayPreset | '' = '';
+  private forceShadowRefresh = true;
+  private lastWinEmissive = -1;
+  private lastLampEmissive = -1;
+  private lastWetnessKey = '';
+  private minimapVehiclesCache: { x: number; z: number; vehicleId: VehicleId; active: boolean }[] = [];
 
   private gpsWaypoint: { x: number; z: number } | null = null;
   private discoveredCache = new Set<RegionId>(['old_residential']);
@@ -345,6 +353,7 @@ export class GameEngine {
     const h = container.clientHeight || window.innerHeight;
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
@@ -658,6 +667,7 @@ export class GameEngine {
     this.courtyard.root.visible = !useUrmia;
     this.openWorld.root.visible = !useUrmia;
     if (this.realUrmia) this.realUrmia.root.visible = useUrmia;
+    this.forceShadowRefresh = true;
 
     this.allCameraBlockers = useUrmia && this.realUrmia
       ? this.realUrmia.wallCollidersForCamera
@@ -763,6 +773,7 @@ export class GameEngine {
   public setWeather(w: WeatherMode): void {
     this.weather = w;
     this.world.weather = w;
+    this.forceShadowRefresh = true;
     const isRain = w === 'rain' || w === 'heavy_rain';
     this.audio.setRain(isRain && this.phase === 'playing');
   }
@@ -799,11 +810,14 @@ export class GameEngine {
       this.sunLight.castShadow = false;
       this.usePostProcessing = false;
     } else {
-      const targetPr = Math.max(0.75, Math.min(dpr, 0.85 + gs.textureQuality * 0.9));
+      const prCap =
+        gs.preset === 'ultra' ? 1.5 : gs.preset === 'high' ? 1.25 : gs.preset === 'medium' ? 1.0 : 0.85;
+      const targetPr = Math.max(0.75, Math.min(dpr, prCap));
       this.renderer.setPixelRatio(targetPr);
 
       const wantShadows = gs.shadowQuality !== 'off';
       this.renderer.shadowMap.enabled = wantShadows;
+      this.renderer.shadowMap.autoUpdate = false;
       this.sunLight.castShadow = wantShadows;
       if (wantShadows) {
         const size = gs.shadowQuality === 'low' ? 512 : gs.shadowQuality === 'medium' ? 1024 : 2048;
@@ -812,6 +826,7 @@ export class GameEngine {
           this.sunLight.shadow.map?.dispose();
           this.sunLight.shadow.map = null;
         }
+        this.forceShadowRefresh = true;
       }
       this.usePostProcessing = Boolean(gs.postProcessing && this.composer);
     }
@@ -1596,7 +1611,7 @@ export class GameEngine {
       );
     }
 
-    // Follow shadow frustum around active focus along the live solar direction
+    // Follow shadow frustum around active focus and throttle costly shadow map rebuilds
     this.envEffects.getSunOffset(this._sunOffsetVec);
     this.sunLight.target.position.set(activeFocusX, activeFocusY, activeFocusZ);
     this.sunLight.position.set(
@@ -1604,6 +1619,22 @@ export class GameEngine {
       activeFocusY + this._sunOffsetVec.y,
       activeFocusZ + this._sunOffsetVec.z
     );
+    if (this.renderer.shadowMap.enabled && this.sunLight.castShadow) {
+      const movedSq = Number.isNaN(this.lastShadowPos.x)
+        ? Infinity
+        : (activeFocusX - this.lastShadowPos.x) ** 2 +
+          (activeFocusY - this.lastShadowPos.y) ** 2 +
+          (activeFocusZ - this.lastShadowPos.z) ** 2;
+      const age = this.elapsed - this.lastShadowUpdateElapsed;
+      const todChanged = this.timeOfDay !== this.lastShadowTimeOfDay;
+      if (this.forceShadowRefresh || todChanged || movedSq > 2.25 || (movedSq > 0.04 && age > 0.1)) {
+        this.renderer.shadowMap.needsUpdate = true;
+        this.lastShadowPos.set(activeFocusX, activeFocusY, activeFocusZ);
+        this.lastShadowUpdateElapsed = this.elapsed;
+        this.lastShadowTimeOfDay = this.timeOfDay;
+        this.forceShadowRefresh = false;
+      }
+    }
 
     // Decay trauma
     this.cameraTrauma = Math.max(0, this.cameraTrauma - dt * 2.2);
@@ -1639,25 +1670,37 @@ export class GameEngine {
       this.camera.position.y
     );
 
-    // Sync time-of-day window glow, shopfront lights, streetlamps & wet asphalt
+    // Sync time-of-day window glow, shopfront lights, streetlamps & wet asphalt ONLY when changed
     const puddleParams = computePuddleWeatherParams(this.weather);
     const skyCol = this.scene.background instanceof THREE.Color ? this.scene.background : undefined;
+    const wetKey = `${this.worldMapMode}|${puddleParams.roadRoughness.toFixed(3)}|${puddleParams.roadMetalness.toFixed(3)}|${puddleParams.envMapIntensity.toFixed(3)}|${puddleParams.puddleCoverage.toFixed(3)}|${skyCol ? skyCol.getHex() : 0}`;
     if (this.realUrmia && this.worldMapMode === 'urmia') {
       const refWin = this.openWorld.windowMaterials[0]?.emissiveIntensity ?? 0;
-      for (const wm of this.realUrmia.windowMaterials) {
-        wm.emissiveIntensity = refWin;
+      if (Math.abs(refWin - this.lastWinEmissive) > 0.005) {
+        this.lastWinEmissive = refWin;
+        for (const wm of this.realUrmia.windowMaterials) {
+          wm.emissiveIntensity = refWin;
+        }
       }
-      this.realUrmia.lampBulbMaterial.emissiveIntensity = this.openWorld.lampBulbMaterial.emissiveIntensity;
-      this.realUrmia.syncAsphaltWetness(
-        puddleParams.roadRoughness,
-        puddleParams.roadMetalness,
-        puddleParams.envMapIntensity,
-        puddleParams.puddleCoverage,
-        skyCol
-      );
+      const refLamp = this.openWorld.lampBulbMaterial.emissiveIntensity;
+      if (Math.abs(refLamp - this.lastLampEmissive) > 0.005) {
+        this.lastLampEmissive = refLamp;
+        this.realUrmia.lampBulbMaterial.emissiveIntensity = refLamp;
+      }
+      if (wetKey !== this.lastWetnessKey) {
+        this.lastWetnessKey = wetKey;
+        this.realUrmia.syncAsphaltWetness(
+          puddleParams.roadRoughness,
+          puddleParams.roadMetalness,
+          puddleParams.envMapIntensity,
+          puddleParams.puddleCoverage,
+          skyCol
+        );
+      }
       const volState = this.envEffects.getVolumetricState();
       if (volState) this.realUrmia.syncMountainAtmosphere(volState);
-    } else {
+    } else if (wetKey !== this.lastWetnessKey) {
+      this.lastWetnessKey = wetKey;
       this.openWorld.syncAsphaltWetness(
         puddleParams.roadRoughness,
         puddleParams.roadMetalness,
@@ -1667,9 +1710,27 @@ export class GameEngine {
       );
     }
 
-    // Update Minimap Telemetry
+    // Update Minimap Telemetry (reuse vehicle array to avoid per-frame GC churn)
     const activeWp = getActiveWaypoint(this.mission);
     const activeRegion = this.getActiveRegionLabel(activeFocusX, activeFocusZ);
+    const vList = this.world.vehicles;
+    if (this.minimapVehiclesCache.length !== vList.length) {
+      this.minimapVehiclesCache = vList.map((v, idx) => ({
+        x: v.x,
+        z: v.z,
+        vehicleId: v.vehicleId,
+        active: idx === this.world.activeVehicleIndex,
+      }));
+    } else {
+      for (let i = 0; i < vList.length; i++) {
+        const dst = this.minimapVehiclesCache[i];
+        const src = vList[i];
+        dst.x = src.x;
+        dst.z = src.z;
+        dst.vehicleId = src.vehicleId;
+        dst.active = i === this.world.activeVehicleIndex;
+      }
+    }
     this.minimapTelemetryRef.current = {
       carX: this.world.car.x,
       carZ: this.world.car.z,
@@ -1678,12 +1739,7 @@ export class GameEngine {
       playerZ: this.world.player.z,
       playerYaw: this.world.player.yaw,
       inCar: this.world.mode === 'car',
-      vehicles: this.world.vehicles.map((v, idx) => ({
-        x: v.x,
-        z: v.z,
-        vehicleId: v.vehicleId,
-        active: idx === this.world.activeVehicleIndex,
-      })),
+      vehicles: this.minimapVehiclesCache,
       traffic: this.livingAI ? this.livingAI.getActiveTraffic() : [],
       checkpoint: activeWp ? { x: activeWp.x, z: activeWp.z } : null,
       gpsWaypoint: this.gpsWaypoint,
@@ -1702,11 +1758,14 @@ export class GameEngine {
           : this.openWorld.getStreamingStats();
       const aiStats = this.livingAI?.getStats() ?? { activeTraffic: 0, activePeds: 0 };
       const perfMem = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory;
+      const mainStats = this.usePostProcessing
+        ? { calls: this.renderer.info.render.calls, triangles: this.renderer.info.render.triangles }
+        : this.motionBlur.getMainRenderStats();
       this.lastPerf = {
         fps: Math.round(1 / Math.max(0.001, avgSec)),
         frameTimeMs: Number((avgSec * 1000).toFixed(1)),
-        drawCalls: this.renderer.info.render.calls,
-        triangles: this.renderer.info.render.triangles,
+        drawCalls: mainStats.calls || this.renderer.info.render.calls,
+        triangles: mainStats.triangles || this.renderer.info.render.triangles,
         activeChunks: chunkStats.activeChunks,
         totalChunks: chunkStats.totalChunks,
         activeTraffic: aiStats.activeTraffic,

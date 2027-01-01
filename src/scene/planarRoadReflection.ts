@@ -131,13 +131,13 @@ export function createDummyPlanarReflectionTexture(): THREE.DataTexture {
 
 function computeTargetDimensions(isSoftwareGl: boolean, width: number, height: number): { w: number; h: number } {
   if (isSoftwareGl) {
-    return { w: 512, h: 320 };
+    return { w: 448, h: 252 };
   }
   const safeW = Math.max(320, width);
   const safeH = Math.max(240, height);
   return {
-    w: Math.min(1024, Math.max(512, Math.round(safeW * 0.65))),
-    h: Math.min(576, Math.max(320, Math.round(safeH * 0.65))),
+    w: Math.min(768, Math.max(448, Math.round(safeW * 0.5))),
+    h: Math.min(432, Math.max(252, Math.round(safeH * 0.5))),
   };
 }
 
@@ -203,6 +203,11 @@ export function createPlanarRoadReflectionController(
   const tmpBasis = new THREE.Matrix4();
   const tmpNormal = new THREE.Vector3(0, 1, 0);
   const savedVis: boolean[] = [];
+  const lastCamPos = new THREE.Vector3(NaN, NaN, NaN);
+  const lastCamQuat = new THREE.Quaternion();
+  let lastPlaneY = NaN;
+  let lastWeather = '';
+  let framesSinceRender = 999;
 
   const render = (
     renderer: THREE.WebGLRenderer,
@@ -222,6 +227,32 @@ export function createPlanarRoadReflectionController(
     }
 
     const rt = ensureTarget(renderer);
+    framesSinceRender++;
+    const camMoved =
+      Number.isNaN(lastCamPos.x) ||
+      lastCamPos.distanceToSquared(mainCamera.position) > 0.0036 ||
+      Math.abs(lastCamQuat.dot(mainCamera.quaternion)) < 0.9999 ||
+      Math.abs(lastPlaneY - planeY) > 0.03 ||
+      lastWeather !== weather;
+
+    // Reuse cached reflection target while camera is nearly stationary (refresh every 3rd frame for moving traffic/flames)
+    if (!camMoved && framesSinceRender < 3) {
+      const params = computePlanarReflectionParams(weather);
+      return {
+        texture: rt.texture,
+        textureMatrix,
+        planeY,
+        strength: params.strength,
+        rippleAmp: params.rippleAmp,
+        time: elapsed,
+      };
+    }
+
+    lastCamPos.copy(mainCamera.position);
+    lastCamQuat.copy(mainCamera.quaternion);
+    lastPlaneY = planeY;
+    lastWeather = weather;
+    framesSinceRender = 0;
 
     // Zero-alloc mirrored right-handed virtual camera basis
     tmpPos.set(mainCamera.position.x, 2 * planeY - camY, mainCamera.position.z);
